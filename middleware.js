@@ -1,8 +1,15 @@
 import { NextResponse } from "next/server";
 import { getToken } from "next-auth/jwt";
-import { canAssumeRole, normalizeRoles } from "@/lib/roles";
+import {
+  canAssumeRole,
+  hasMinRole,
+  isCourtBookingRestricted,
+  isSuperAdmin,
+  normalizeRoles,
+} from "@/lib/roles";
 
 const PROTECTED_ROUTE_RULES = [
+  { prefix: "/admin/bookings", allowedRoles: ["admin", "security_guard"] },
   { prefix: "/admin", requiredRole: "admin" },
   { prefix: "/manager", requiredRole: "manager" },
   { prefix: "/tournament/manager", requiredRole: "manager" },
@@ -12,19 +19,8 @@ const PROTECTED_ROUTE_RULES = [
   { prefix: "/rewards", requiredRole: "user" },
 ];
 
-const SUPER_ADMIN_EMAIL = "rkholofelo@gmail.com";
-const ROLE_HIERARCHY = { guest: 0, user: 1, manager: 2, admin: 3 };
-
 function matchesProtectedPrefix(pathname, prefix) {
   return pathname === prefix || pathname.startsWith(`${prefix}/`);
-}
-
-function isSuperAdmin(email) {
-  return String(email || "").trim().toLowerCase() === SUPER_ADMIN_EMAIL;
-}
-
-function hasMinRole(activeRole, requiredRole) {
-  return (ROLE_HIERARCHY[activeRole] || 0) >= (ROLE_HIERARCHY[requiredRole] || 0);
 }
 
 export async function middleware(request) {
@@ -58,8 +54,22 @@ export async function middleware(request) {
   const roles = normalizeRoles(token.email, token.roles || [token.role || "user"]);
   const activeRole = token.activeRole || token.role || "user";
 
+  if (rule.prefix === "/bookings" && isCourtBookingRestricted({ email: token.email, activeRole })) {
+    return NextResponse.redirect(new URL("/book", request.url));
+  }
+
   if (isSuperAdmin(token.email)) {
     return NextResponse.next();
+  }
+
+  if (rule.allowedRoles) {
+    if (
+      rule.allowedRoles.includes(activeRole) ||
+      rule.allowedRoles.some((role) => canAssumeRole(token.email, roles, role))
+    ) {
+      return NextResponse.next();
+    }
+    return NextResponse.redirect(new URL("/", request.url));
   }
 
   if (rule.requiredRole === "user") {

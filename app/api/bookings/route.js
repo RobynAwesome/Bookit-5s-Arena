@@ -1,6 +1,7 @@
 export const dynamic = 'force-dynamic';
 import { NextResponse } from 'next/server';
 import { getAuthSession } from '@/lib/getSession';
+import { isCourtBookingRestricted, COURT_BOOKING_ROLE_MESSAGE } from '@/lib/roles';
 import connectDB from '@/lib/mongodb';
 import Booking from '@/models/Booking';
 import Court from '@/models/Court';
@@ -19,6 +20,9 @@ export async function GET() {
 
     if (!session?.user?.id) {
       return NextResponse.json({ error: 'You must be logged in' }, { status: 401 });
+    }
+    if (isCourtBookingRestricted(session.user)) {
+      return NextResponse.json({ error: COURT_BOOKING_ROLE_MESSAGE }, { status: 403 });
     }
 
     await connectDB();
@@ -55,6 +59,9 @@ export async function POST(request) {
     if (!session?.user?.id) {
       return NextResponse.json({ error: 'You must be logged in to book a court' }, { status: 401 });
     }
+    if (isCourtBookingRestricted(session.user)) {
+      return NextResponse.json({ error: COURT_BOOKING_ROLE_MESSAGE }, { status: 403 });
+    }
 
     const { courtId, date, start_time, duration, payAtVenue } = await request.json();
 
@@ -86,10 +93,13 @@ export async function POST(request) {
 
     await connectDB();
 
-    // Check the court exists
+    // Check the court exists and is active
     const court = await Court.findById(courtId);
     if (!court) {
       return NextResponse.json({ error: 'Court not found' }, { status: 404 });
+    }
+    if (court.active === false) {
+      return NextResponse.json({ error: 'This court is unavailable for online booking.' }, { status: 409 });
     }
     const { idempotencyKey, idempotencyFingerprint } = reservationReplayIdentity(
       readIdempotencyKey(request), 'user:' + session.user.id, [courtId, date, start_time, duration, Boolean(payAtVenue)]);

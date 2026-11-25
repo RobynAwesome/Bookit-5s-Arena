@@ -14,6 +14,8 @@ import {
   FaStar,
   FaFutbol,
 } from "react-icons/fa";
+import { courtImageUrl } from "@/lib/courtImage";
+import { bookingDateTimeToInstant } from "@/lib/bookingDates";
 
 const BookingDetailPage = () => {
   const { id } = useParams();
@@ -43,12 +45,12 @@ const BookingDetailPage = () => {
     setResending(false);
   };
 
-  const isWithin1Hour = () => {
+  const isWithin8Hours = () => {
     if (!booking) return false;
-    const bookingDateTime = new Date(
-      `${booking.date}T${booking.start_time}:00`,
-    );
-    return (bookingDateTime - new Date()) / (1000 * 60 * 60) < 1;
+    const bookingDateTime =
+      bookingDateTimeToInstant(booking.date, booking.start_time) ||
+      new Date(`${booking.date}T${booking.start_time}:00+02:00`);
+    return (bookingDateTime - new Date()) / (1000 * 60 * 60) < 8;
   };
 
   if (loading) {
@@ -78,7 +80,7 @@ const BookingDetailPage = () => {
   }
 
   const court = booking.court;
-  const canEdit = !isWithin1Hour() && booking.status !== "cancelled";
+  const canEdit = !isWithin8Hours() && booking.status !== "cancelled";
 
   const statusStyle =
     booking.status === "confirmed"
@@ -103,7 +105,7 @@ const BookingDetailPage = () => {
             {court?.image && (
               <div className="relative w-full md:w-72 h-52 shrink-0">
                 <Image
-                  src={`/images/courts/${court.image}`}
+                  src={courtImageUrl(court.image) || "/images/courts/court-1.jpg"}
                   alt={court.name}
                   fill
                   className="object-cover"
@@ -232,7 +234,7 @@ const BookingDetailPage = () => {
                 title={
                   booking.status === "cancelled"
                     ? "Cancelled bookings cannot be edited"
-                    : "Cannot edit within 1 hour of start time"
+                    : "Cannot edit within 8 hours of start time"
                 }
                 className="flex items-center gap-2 px-4 py-2.5 bg-gray-800/50 border border-gray-800 text-gray-600 rounded-xl text-sm cursor-not-allowed"
               >
@@ -253,8 +255,8 @@ const BookingDetailPage = () => {
           <div className="pt-4 border-t border-gray-800">
             <p className="text-xs text-gray-600 leading-relaxed">
               By booking a court at 5s Arena, you agree to our Terms &amp;
-              Conditions. Bookings are non-refundable within 1 hour of the
-              scheduled start time. Cancellations made more than 1 hour in
+              Conditions. Bookings are non-refundable within 8 hours of the
+              scheduled start time. Cancellations made more than 8 hours in
               advance will be reviewed by management. 5s Arena reserves the
               right to cancel bookings due to unforeseen circumstances, in which
               case a full refund or rebooking will be offered. Players are

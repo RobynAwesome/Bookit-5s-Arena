@@ -3,7 +3,8 @@ import test from 'node:test';
 import { courtShowcase, venueCourtPhotos } from '../../lib/venueCourtPhotos.js';
 import { buildReservationEmail } from '../../lib/messaging/bookingReservationEmail.js';
 import { guestManagementPath } from '../../lib/bookings/guestManagementLink.js';
-import { bookitOrigin } from '../../lib/messaging/transactionalEmail.js';
+import { bookitOrigin, sendTransactionalEmail } from '../../lib/messaging/transactionalEmail.js';
+import { resolveBookingBusinessContacts } from '../../lib/bookings/businessContacts.js';
 
 test('preview receipt links return to their deployment rather than an inherited production URL', () => {
   const original = { VERCEL_ENV: process.env.VERCEL_ENV, VERCEL_URL: process.env.VERCEL_URL, NEXTAUTH_URL: process.env.NEXTAUTH_URL };
@@ -67,4 +68,96 @@ test('customer and venue email agree on the saved reference, court, amount and p
   assert(venue.html.includes('guest@example.invalid')); assert(venue.html.includes('/admin/bookings'));
   const cancelled = buildReservationEmail({ recipientType: 'user', booking: { ...booking, status: 'cancelled' }, court: { name: 'Premier Court' } });
   assert(cancelled.subject.includes('cancelled')); assert(cancelled.html.includes('Amount due: R0'));
+});
+
+test('per-venue contact routing isolates second-company courts and falls back only on explicit Resend rejection', async () => {
+  const originalEnv = {
+    BOOKING_COMMUNICATIONS_ENABLED: process.env.BOOKING_COMMUNICATIONS_ENABLED,
+    BOOKIT_EMAIL_MODE: process.env.BOOKIT_EMAIL_MODE,
+    BOOKING_BUSINESS_EMAIL: process.env.BOOKING_BUSINESS_EMAIL,
+    RESEND_API_KEY: process.env.RESEND_API_KEY,
+    GMAIL_USER: process.env.GMAIL_USER,
+    GMAIL_APP_PASSWORD: process.env.GMAIL_APP_PASSWORD,
+  };
+
+  try {
+    const venueContact = await resolveBookingBusinessContacts({
+      contactEmail: 'VenueNorth@CompanyB.invalid',
+      owner: { email: 'owner@companyb.invalid' },
+    });
+    assert.deepEqual(venueContact, { email: 'venuenorth@companyb.invalid', source: 'court_contact' });
+
+    process.env.BOOKING_BUSINESS_EMAIL = '';
+    const ownerContact = await resolveBookingBusinessContacts({
+      owner: { email: 'OwnerB@CompanyB.invalid' },
+    });
+    assert.deepEqual(ownerContact, { email: 'ownerb@companyb.invalid', source: 'court_owner' });
+
+    process.env.BOOKING_COMMUNICATIONS_ENABLED = 'true';
+    process.env.BOOKIT_EMAIL_MODE = '';
+    process.env.RESEND_API_KEY = ['stub', 'resend', 'placeholder'].join('-');
+    process.env.GMAIL_USER = 'ops@example.invalid';
+    process.env.GMAIL_APP_PASSWORD = ['stub', 'app', 'pass'].join('-');
+
+    let gmailCalled = 0;
+    const fakeNodemailer = {
+      createTransport: () => ({
+        sendMail: async () => {
+          gmailCalled += 1;
+          return { accepted: ['player@example.invalid'], messageId: 'gmail-fallback-1' };
+        },
+        close: () => {},
+      }),
+    };
+
+    class RejectedResend {
+      emails = {
+        send: async () => ({
+          data: null,
+          error: { message: 'Domain unverified for ' + ['re', 'stub', '1234567890'].join('_') },
+        }),
+      };
+    }
+
+    const fallbackResult = await sendTransactionalEmail(
+      { to: 'player@example.invalid', subject: 'Booking', html: '<p>Saved</p>', idempotencyKey: 'k1' },
+      { ResendClass: RejectedResend, nodemailerLib: fakeNodemailer },
+    );
+    assert.equal(fallbackResult.success, true);
+    assert.equal(fallbackResult.provider, 'gmail-fallback');
+    assert.equal(gmailCalled, 1);
+
+    let gmailCalledOnThrow = 0;
+    class ThrowingResend {
+      emails = {
+        send: async () => {
+          throw new Error('ETIMEDOUT');
+        },
+      };
+    }
+    const uncertainResult = await sendTransactionalEmail(
+      { to: 'player@example.invalid', subject: 'Booking', html: '<p>Saved</p>', idempotencyKey: 'k2' },
+      {
+        ResendClass: ThrowingResend,
+        nodemailerLib: {
+          createTransport: () => ({
+            sendMail: async () => {
+              gmailCalledOnThrow += 1;
+              return { accepted: ['player@example.invalid'] };
+            },
+            close: () => {},
+          }),
+        },
+      },
+    );
+    assert.equal(uncertainResult.success, false);
+    assert.equal(uncertainResult.uncertain, true);
+    assert.equal(uncertainResult.provider, 'resend');
+    assert.equal(gmailCalledOnThrow, 0);
+  } finally {
+    for (const [key, value] of Object.entries(originalEnv)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
 });

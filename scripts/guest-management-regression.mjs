@@ -7,8 +7,12 @@ export async function validateGuestManagement({ browser, request, db, inbox, ori
   let context, page, saved;
   const newContext = async () => {
     const result = await browser.newContext({ serviceWorkers: 'block', viewport: { width: 390, height: 844 } });
+    result.setDefaultNavigationTimeout(180_000);
+    result.setDefaultTimeout(120_000);
     await result.addInitScript(() => {
       localStorage.setItem('cookie_consent', 'declined');
+      localStorage.setItem('5s_newsletter_dismissed_forever', 'true');
+      localStorage.setItem('5sa_hide_welcome_popup', 'true');
       window.bookitTestFetch = window.fetch.bind(window);
     });
     await result.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
@@ -18,6 +22,7 @@ export async function validateGuestManagement({ browser, request, db, inbox, ori
     if (browser) {
       context = await newContext(); page = await context.newPage();
       await page.goto(origin + '/book?courtId=' + courtId);
+      await page.getByLabel('Full name', { exact: true }).waitFor();
       await page.getByLabel('Date', { exact: true }).fill(bookingInput.date);
       await page.getByRole('button', { name: '12pm', exact: true }).click();
       await page.getByLabel('Full name', { exact: true }).fill(bookingInput.guestName);

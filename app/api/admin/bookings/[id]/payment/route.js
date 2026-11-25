@@ -29,7 +29,7 @@ export async function PATCH(request, { params }) {
     return Response.json({ error: 'Invalid booking ID' }, { status: 400 });
   }
 
-  const scope = await bookingScopeForAdmin(session);
+  const scope = await bookingScopeForAdmin(session, 'payment');
   let booking = await Booking.findOne({ _id: id, ...scope }).populate('court');
   if (!booking) return Response.json({ error: 'Not found' }, { status: 404 });
   const result = await updateReservation({ booking, changes: { paymentStatus } });

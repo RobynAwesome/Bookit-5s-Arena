@@ -31,7 +31,7 @@ export const dynamic = 'force-dynamic';
                         return NextResponse.json({ error: 'Invalid status' }, { status: 400 });
                         }
 
-                        const scope = await bookingScopeForAdmin(session);
+                        const scope = await bookingScopeForAdmin(session, 'edit');
                         let booking = await Booking.findOne({ _id: id, ...scope }).populate('court');
 
                         if (!booking) return NextResponse.json({ error: 'Booking not found' }, { status: 404 });

@@ -113,7 +113,10 @@ try {
   Object.assign(process.env, appEnv);
   await startApp();
   await fs.mkdir(path.dirname(output), { recursive: true });
-  browser = await chromium.launch({ headless: true });
+  const browserExecutable = process.env.BOOKIT_SANDBOX_BROWSER || process.env.BOOKIT_REPAIR_BROWSER;
+  browser = await chromium.launch(browserExecutable && browserExecutable !== 'playwright'
+    ? { headless: true, executablePath: browserExecutable }
+    : { headless: true });
   const publicPage = await browser.newPage();
   const customerDiagnostics = [];
   publicPage.on('pageerror', (error) => customerDiagnostics.push(`PAGEERROR ${error.message}`));

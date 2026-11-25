@@ -1,4 +1,4 @@
-// Server Component — keeps ISR data fetching; passes data to client components for animations
+// Server Component — dynamically loads live multi-company court inventory on every request
 // TournamentArchiveSection is intentionally not mounted on the customer landing page.
 import HeroSection from '@/components/home/HeroSection';
 import FixturesPromo from '@/components/home/FixturesPromo';
@@ -23,12 +23,15 @@ import { normalizeCourtImageFilename } from '@/lib/courtImage';
 import Court from '@/models/Court';
 import { courtShowcase } from '@/lib/venueCourtPhotos';
 
-export const revalidate = 60; // ISR — revalidate every 60 seconds
+export const dynamic = 'force-dynamic'; // Live DB read on every request — never bake an empty build snapshot
 
 const getCourts = async () => {
   try {
     await connectDB();
-    const data = await Court.find().sort({ sortOrder: 1 }).lean();
+    const data = await Court.find({ active: { $ne: false } })
+      .select('-contactEmail -staffAssignments')
+      .sort({ sortOrder: 1 })
+      .lean();
 
     if (data.length === 0) {
       return { courts: [], source: 'unavailable' };

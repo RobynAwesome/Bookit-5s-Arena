@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSession } from 'next-auth/react';
 import Link from 'next/link';
 import { guestManagementPath } from '@/lib/bookings/guestManagementLink';
+import BookingCalendarPopover from './BookingCalendarPopover';
 
 const localDate = () => {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Johannesburg' }).format(new Date());
@@ -32,33 +33,38 @@ export default function QuickBookExperience({ courts, initialCourtId = '' }) {
 
   const court = useMemo(() => courts.find((item) => item.id === courtId), [courts, courtId]);
   const total = Number(court?.price || 0) * duration;
-  const minDate = useMemo(localDate, []);
+  const minDate = useMemo(() => localDate(), []);
 
   useEffect(() => {
-    setTime('');
-    setSlots([]);
-    setSlotError('');
-    if (!courtId || !date) return undefined;
-
     const controller = new AbortController();
-    setLoadingSlots(true);
-    fetch(`/api/availability?date=${encodeURIComponent(date)}&courtId=${encodeURIComponent(courtId)}`, {
-      signal: controller.signal,
-      cache: 'no-store',
-    })
-      .then(async (response) => {
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.error || 'Could not load times.');
-        setSlots(data.courts?.[0]?.slots || []);
-      })
-      .catch((fetchError) => {
-        if (fetchError.name !== 'AbortError') setSlotError(fetchError.message || 'Could not load times.');
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoadingSlots(false);
-      });
+    const timer = setTimeout(() => {
+      setTime('');
+      setSlots([]);
+      setSlotError('');
+      if (!courtId || !date) return;
 
-    return () => controller.abort();
+      setLoadingSlots(true);
+      fetch(`/api/availability?date=${encodeURIComponent(date)}&courtId=${encodeURIComponent(courtId)}`, {
+        signal: controller.signal,
+        cache: 'no-store',
+      })
+        .then(async (response) => {
+          const data = await response.json();
+          if (!response.ok) throw new Error(data.error || 'Could not load times.');
+          setSlots(data.courts?.[0]?.slots || []);
+        })
+        .catch((fetchError) => {
+          if (fetchError.name !== 'AbortError') setSlotError(fetchError.message || 'Could not load times.');
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) setLoadingSlots(false);
+        });
+    }, 0);
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
   }, [courtId, date, availabilityVersion]);
 
   const availableSlots = slots.filter((slot) => slot.availableDurations.includes(duration));
@@ -174,7 +180,13 @@ export default function QuickBookExperience({ courts, initialCourtId = '' }) {
           <h2 className="text-sm font-black uppercase tracking-widest">02 <span className="ml-2">Pick date &amp; time</span></h2>
           <div className="flex items-center gap-2">
             <label className="sr-only" htmlFor="booking-date">Date</label>
-            <input id="booking-date" type="date" min={minDate} value={date} disabled={saving} onChange={(event) => { setDate(event.target.value); setTime(''); }} className="min-h-10 rounded-lg border border-white/10 bg-gray-900 px-3 text-sm text-white" />
+            <BookingCalendarPopover
+              id="booking-date"
+              min={minDate}
+              value={date}
+              disabled={saving}
+              onChange={(nextDate) => { setDate(nextDate); setTime(''); }}
+            />
             <div className="flex rounded-lg border border-white/10 bg-gray-900 p-1" aria-label="Booking duration">
               {[1, 2, 3].map((hours) => (
                 <button key={hours} type="button" disabled={saving} onClick={() => setDuration(hours)} aria-pressed={duration === hours} className={`rounded-md px-2.5 py-1.5 text-xs font-bold ${duration === hours ? 'bg-yellow-300 text-gray-950' : 'text-gray-400 hover:text-white'}`}>{hours}h</button>
@@ -219,7 +231,13 @@ export default function QuickBookExperience({ courts, initialCourtId = '' }) {
         <button type="submit" disabled={!court || !date || !slotSelected || loadingSlots || saving || (!isGuest && !accountId)} className="mt-4 min-h-12 w-full rounded-xl bg-yellow-300 px-4 text-sm font-black uppercase tracking-wider text-gray-950 transition hover:bg-yellow-200 disabled:cursor-not-allowed disabled:opacity-40">
           {saving ? 'Saving…' : `Reserve court · R${total}`}
         </button>
-        <p className="mt-3 text-center text-[11px] text-gray-500">Your slot is held when Bookit saves your booking.</p>
+        <p className="mt-3 text-center text-[11px] text-gray-500">
+          {!date
+            ? 'Choose a date in Step 02 to see open times.'
+            : !slotSelected
+              ? 'Select an available time slot in Step 02 to reserve.'
+              : 'Your slot is held when Bookit saves your booking.'}
+        </p>
       </form>
     </div>
   );

@@ -1,6 +1,8 @@
 export const dynamic = 'force-dynamic';
 
 import { NextResponse } from 'next/server';
+import { getAuthSession } from '@/lib/getSession';
+import { isCourtBookingRestricted, COURT_BOOKING_ROLE_MESSAGE } from '@/lib/roles';
 import connectDB from '@/lib/mongodb';
 import Court from '@/models/Court';
 import { isValidBookingDateValue, isPastBookingDate, isElapsedStartTimeForDate } from '@/lib/bookingDates';
@@ -41,6 +43,10 @@ function slotConflicts(bookings, startTime, durationHours) {
  */
 export async function GET(request) {
   try {
+    const session = await getAuthSession().catch(() => null);
+    if (isCourtBookingRestricted(session?.user)) {
+      return NextResponse.json({ error: COURT_BOOKING_ROLE_MESSAGE }, { status: 403 });
+    }
     const { searchParams } = new URL(request.url);
     const date = searchParams.get('date');
     const courtId = searchParams.get('courtId');
@@ -59,7 +65,7 @@ export async function GET(request) {
 
     await connectDB();
 
-    const courtFilter = courtId ? { _id: courtId } : {};
+    const courtFilter = { ...(courtId ? { _id: courtId } : {}), active: { $ne: false } };
     const courts = await Court.find(courtFilter).sort({ sortOrder: 1, createdAt: 1 }).select('_id name').lean();
 
     if (courtId && courts.length === 0) {

@@ -27,6 +27,7 @@
     "test:bdd:fixtures:smoke:run": "cross-env BDD_TAGS=\"@critical and not @target and not @release-gate and not @provider-failure\" node --import tsx ./node_modules/@cucumber/cucumber/bin/cucumber.js --config tests/bdd/cucumber.mjs",
     "test:bdd:fixtures:smoke": "start-server-and-test dev:bdd http://localhost:3002 test:bdd:fixtures:smoke:run",
     "test": "jest",
+    "test:native": "node --import tsx --test tests/unit/booking-dates.test.mjs tests/unit/court-input.test.mjs tests/unit/court-image-and-roles.test.mjs tests/unit/mongodb-options.test.mjs tests/unit/native-booking-security.test.mjs tests/unit/native-court-communications.test.mjs tests/unit/atlas-consolidation-migration.test.mjs",
     "test:booking:sandbox": "node --import tsx scripts/validate-booking-communications-sandbox.mjs"
   },
   "dependencies": {
@@ -43,10 +44,10 @@
     "html-to-image": "^1.11.13",
     "leaflet": "^1.9.4",
     "mongodb": "^7.1.1",
-    "mongoose": "^9.3.3",
+    "mongoose": "^9.13.1",
     "next": "15.5.29",
     "next-auth": "^4.24.15",
-    "nodemailer": "^6.9.16",
+    "nodemailer": "^10.6.1",
     "react": "19.2.4",
     "react-dom": "19.2.4",
     "react-google-recaptcha": "^3.1.0",
@@ -82,8 +83,13 @@
     "uuid": ">=11.1.1",
     "postcss": ">=8.5.6",
     "js-yaml": ">=3.13.1",
-    "@babel/core": ">=7.29.6",
-    "nodemailer": "^6.9.16",
+    "@babel/core": "^7.29.6",
+    "nodemailer": "^10.6.1",
+    "axios": ">=1.21.1",
+    "joi": ">=18.3.2",
+    "follow-redirects": ">=1.16.3",
+    "undici": "7.30.2",
+    "browserslist": ">=4.29.6",
     "@vercel/sandbox": {
       "undici": "7.30.2"
     }

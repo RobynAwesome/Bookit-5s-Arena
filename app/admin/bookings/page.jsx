@@ -7,6 +7,7 @@ import { FaFilter, FaTimes, FaFutbol, FaCalendarAlt } from 'react-icons/fa';
 import { motion, AnimatePresence } from 'framer-motion';
 import InfoTooltip from '@/components/InfoTooltip';
 import { useFeatureAccess } from '@/hooks/useFeatureAccess';
+import { isSuperAdmin } from '@/lib/roles';
 
 const STATUS_STYLES = {
   confirmed: 'bg-green-900/40 text-green-400 border border-green-800/60',
@@ -86,22 +87,29 @@ const AdminBookings = () => {
       .then((data) => { setEvents(Array.isArray(data) ? data : []); setLoadingEvents(false); });
   }, [evFromDate, evToDate, evStatusFilter, evTypeFilter]);
 
+  const activeRole = session?.user?.activeRole || session?.user?.role;
+  const isOperator =
+    activeRole === 'admin' ||
+    activeRole === 'security_guard' ||
+    isSuperAdmin(session?.user?.email);
+  const canViewEvents = activeRole === 'admin' || isSuperAdmin(session?.user?.email);
+
   useEffect(() => {
     if (status === 'unauthenticated') { router.push('/login'); return; }
-    if (status === 'authenticated' && session.user.activeRole !== 'admin') { router.push('/'); return; }
+    if (status === 'authenticated' && !isOperator) { router.push('/'); return; }
     if (status === 'authenticated' && canView) {
       // eslint-disable-next-line react-hooks/set-state-in-effect
       fetchBookings();
     }
     return () => courtRequest.current?.abort();
-  }, [status, session, router, canView, fetchBookings]);
+  }, [status, isOperator, router, canView, fetchBookings]);
 
   useEffect(() => {
-    if (status === 'authenticated' && session.user.activeRole === 'admin' && canView) {
+    if (status === 'authenticated' && canViewEvents && canView) {
       // eslint-disable-next-line react-hooks/set-state-in-effect
       fetchEvents();
     }
-  }, [status, session, canView, fetchEvents]);
+  }, [status, canViewEvents, canView, fetchEvents]);
 
   const updateCourtBooking = async (bookingId, field, value) => {
     const isPayment = field === 'paymentStatus';
@@ -182,7 +190,7 @@ const AdminBookings = () => {
 
         {/* Tabs */}
         <div className="flex gap-1 bg-gray-900 border border-gray-800 rounded-xl p-1 w-fit">
-          {TABS.map((tab) => {
+          {TABS.filter((tab) => tab.key !== 'events' || canViewEvents).map((tab) => {
             const Icon = tab.icon;
             const isActive = activeTab === tab.key;
             return (
@@ -220,14 +228,28 @@ const AdminBookings = () => {
                     From{' '}
                     <InfoTooltip text="Filter bookings from this date onwards. Leave empty to show all past bookings." size={12} />
                   </label>
-                  <input type="date" value={fromDate} onChange={(e) => setFromDate(e.target.value)} className={inputClass} />
+                  <input
+                    type="date"
+                    value={fromDate}
+                    onChange={(e) => setFromDate(e.target.value)}
+                    onClick={(e) => { try { e.currentTarget.showPicker?.(); } catch {} }}
+                    style={{ colorScheme: 'dark' }}
+                    className={`${inputClass} cursor-pointer`}
+                  />
                 </div>
                 <div className="flex flex-col gap-1.5">
                   <label className="text-xs text-gray-500 font-bold uppercase tracking-widest">
                     To{' '}
                     <InfoTooltip text="Filter bookings up to this date. Leave empty to include all future bookings." size={12} />
                   </label>
-                  <input type="date" value={toDate} onChange={(e) => setToDate(e.target.value)} className={inputClass} />
+                  <input
+                    type="date"
+                    value={toDate}
+                    onChange={(e) => setToDate(e.target.value)}
+                    onClick={(e) => { try { e.currentTarget.showPicker?.(); } catch {} }}
+                    style={{ colorScheme: 'dark' }}
+                    className={`${inputClass} cursor-pointer`}
+                  />
                 </div>
                 <div className="flex flex-col gap-1.5">
                   <label className="text-xs text-gray-500 font-bold uppercase tracking-widest">
@@ -322,7 +344,7 @@ const AdminBookings = () => {
                                     {b.paymentStatus === 'paid' ? 'Cash Received' : b.paymentStatus === 'refunded' ? 'Refunded' : 'Awaiting Cash'}
                                   </span>
                                 </div>
-                                {canMarkPaid && b.paymentStatus !== 'paid' && b.paymentStatus !== 'refunded' && b.status !== 'cancelled' && (
+                                {(canMarkPaid && (b.operatorPermissions?.canMarkPaid ?? true)) && b.paymentStatus !== 'paid' && b.paymentStatus !== 'refunded' && b.status !== 'cancelled' && (
                                   <button
                                     onClick={() => updateCourtBooking(b._id, 'paymentStatus', 'paid')}
                                     disabled={Boolean(updating)}
@@ -334,7 +356,7 @@ const AdminBookings = () => {
                               </div>
                             </td>
                             <td className="px-5 py-4">
-                              {canEdit && <select
+                              {(canEdit && (b.operatorPermissions?.canConfirm ?? true)) && <select
                                 aria-label={`Status for booking ${b._id}`}
                                 value={b.status}
                                 onChange={(e) => updateCourtBooking(b._id, 'status', e.target.value)}

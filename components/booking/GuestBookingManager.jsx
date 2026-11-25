@@ -90,7 +90,7 @@ export default function GuestBookingManager({ id }) {
             <h2 className="text-xl font-bold">Change date or time</h2>
             <p className="text-sm text-gray-300">Changes must be made at least 8 hours before the existing start time. Availability is checked when you save.</p>
             <fieldset disabled={busy} className="grid gap-4 sm:grid-cols-3">
-              <label>Date<input className={fieldClass} type="date" required value={form.date} onChange={event => setForm({ ...form, date: event.target.value })} /></label>
+              <label>Date<input className={`${fieldClass} cursor-pointer`} style={{ colorScheme: 'dark' }} type="date" required value={form.date} onClick={event => { try { event.currentTarget.showPicker?.(); } catch {} }} onChange={event => setForm({ ...form, date: event.target.value })} /></label>
               <label>Start time<input className={fieldClass} type="time" step="3600" required value={form.start_time} onChange={event => setForm({ ...form, start_time: event.target.value })} /></label>
               <label>Duration<select className={fieldClass} value={form.duration} onChange={event => setForm({ ...form, duration: Number(event.target.value) })}>
                 {[1, 2, 3].map(hours => <option key={hours} value={hours}>{hours} hour{hours > 1 ? 's' : ''}</option>)}

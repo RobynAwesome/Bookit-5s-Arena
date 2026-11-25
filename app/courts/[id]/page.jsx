@@ -2,6 +2,8 @@ import Link from 'next/link';
 import CourtDetailClient from './CourtDetailClient';
 import connectDB from '@/lib/mongodb';
 import Court from '@/models/Court';
+import { getAuthSession } from '@/lib/getSession';
+import { isSuperAdmin, requireRole } from '@/lib/roles';
 
 const getCourt = async (id) => {
   try {
@@ -9,7 +11,30 @@ const getCourt = async (id) => {
     await connectDB();
     const court = await Court.findById(id).lean();
     if (!court) return null;
-    return JSON.parse(JSON.stringify(court));
+    if (court.active === false) {
+      let session = null;
+      try {
+        session = await getAuthSession();
+      } catch {
+        session = null;
+      }
+      const userId = session?.user?.id;
+      const isOperator = Boolean(
+        userId && (
+          isSuperAdmin(session?.user?.email) ||
+          (requireRole(session, 'admin') && String(court.owner) === String(userId)) ||
+          (['admin', 'security_guard'].includes(session?.user?.activeRole) &&
+            (court.staffAssignments || []).some(
+              (entry) => String(entry.user) === String(userId) && (entry.scopes || []).includes('courts.manage')
+            ))
+        )
+      );
+      if (!isOperator) return null;
+    }
+    const publicCourt = { ...court };
+    delete publicCourt.contactEmail;
+    delete publicCourt.staffAssignments;
+    return JSON.parse(JSON.stringify(publicCourt));
   } catch (error) {
     console.error('Failed to get court:', error);
     return null;

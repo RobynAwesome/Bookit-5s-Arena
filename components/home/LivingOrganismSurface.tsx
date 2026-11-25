@@ -2,7 +2,7 @@
 
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { motion, useReducedMotion } from 'framer-motion';
 import {
   FaCrosshairs,
@@ -13,6 +13,10 @@ import {
 import type { ArenaMatchPulse } from '@/components/organism/LocalityScene';
 import { useArenaLocality } from '@/hooks/useArenaLocality';
 import { SOUTH_AFRICA_PROVINCES } from '@/lib/organism/southAfrica';
+
+const emptySubscribe = () => () => {};
+const getClientHydratedSnapshot = () => true;
+const getServerHydratedSnapshot = () => false;
 
 const LocalityScene = dynamic(() => import('@/components/organism/LocalityScene'), {
   ssr: false,
@@ -183,6 +187,11 @@ export default function LivingOrganismSurface() {
     detectLocation,
   } = useArenaLocality();
   const prefersReducedMotion = useReducedMotion();
+  const isClientHydrated = useSyncExternalStore(
+    emptySubscribe,
+    getClientHydratedSnapshot,
+    getServerHydratedSnapshot,
+  );
   const [feed, setFeed] = useState<OrganismFeed | null>(null);
   const [featuredMatches, setFeaturedMatches] = useState<FeaturedMatch[]>([]);
   const [loading, setLoading] = useState(true);
@@ -351,7 +360,7 @@ export default function LivingOrganismSurface() {
 
         <div className="mt-6 grid gap-6 lg:grid-cols-[minmax(0,1.08fr)_minmax(0,0.92fr)]">
           <div className="grid gap-4">
-            {prefersReducedMotion !== false ? (
+            {!isClientHydrated || prefersReducedMotion !== false ? (
               <StaticOrganismScene provinceLabel={province.label} matchPulse={matchPulse} />
             ) : (
               <LocalityScene

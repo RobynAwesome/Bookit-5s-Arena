@@ -15,6 +15,9 @@ on:
       - "scripts/validate-court-assets.mjs"
       - ".github/workflows/court-assets.yml"
 
+permissions:
+  contents: read
+
 jobs:
   validate-court-assets:
     runs-on: ubuntu-latest

@@ -31,6 +31,7 @@ import {
   FaStar,
 } from "react-icons/fa";
 import AnimatedTitle from "@/components/AnimatedTitle";
+import { courtImageUrl } from "@/lib/courtImage";
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -253,6 +254,9 @@ function TabButton({ tab, isActive, onClick, tabIndex: tIdx, activeIndex }) {
 // ─── Court Card (Tab 1) ───────────────────────────────────────────────────────
 
 function CourtBookCard({ court, index }) {
+  const imageSrc = courtImageUrl(court.image);
+  const bookingHref = `/book?courtId=${encodeURIComponent(String(court._id))}`;
+
   return (
     <motion.div
       initial={{ opacity: 0, y: 30 }}
@@ -264,59 +268,55 @@ function CourtBookCard({ court, index }) {
         damping: 20,
       }}
       whileHover={{ scale: 1.05, y: -4 }}
+      className="group relative overflow-hidden rounded-2xl border border-gray-800 bg-gray-900 hover:border-green-500/50 hover:shadow-[0_0_30px_rgba(34,197,94,0.2)] transition-all duration-300"
     >
-      <Link
-        href={`/courts/${court._id}`}
-        className="group block relative overflow-hidden rounded-2xl border border-gray-800 bg-gray-900 hover:border-green-500/50 hover:shadow-[0_0_30px_rgba(34,197,94,0.2)] transition-all duration-300"
-      >
-        <div className="relative h-44 overflow-hidden">
-          {court.image ? (
-            <motion.img
-              src={`/images/courts/${court.image}`}
-              alt={court.name}
-              className="w-full h-full object-cover group-hover:brightness-110 transition-all duration-500"
-              animate={{ scale: [1, 1.04, 1] }}
-              transition={{
-                duration: 12,
-                repeat: Infinity,
-                ease: "easeInOut",
-                repeatType: "loop",
-              }}
-            />
-          ) : (
-            <div className="w-full h-full bg-gray-800 flex items-center justify-center">
-              <FaFutbol className="text-green-400/30 text-5xl" />
-            </div>
-          )}
-          <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent" />
-          <div className="absolute bottom-3 left-3">
-            <h3
-              className="text-white font-black text-base uppercase tracking-wider drop-shadow"
-              style={{ fontFamily: "Impact, Arial Black, sans-serif" }}
-            >
-              {court.name}
-            </h3>
+      <Link href={`/courts/${court._id}`} className="block relative h-44 overflow-hidden">
+        {imageSrc ? (
+          <motion.img
+            src={imageSrc}
+            alt={court.name}
+            className="w-full h-full object-cover group-hover:brightness-110 transition-all duration-500"
+            animate={{ scale: [1, 1.04, 1] }}
+            transition={{
+              duration: 12,
+              repeat: Infinity,
+              ease: "easeInOut",
+              repeatType: "loop",
+            }}
+          />
+        ) : (
+          <div className="w-full h-full bg-gray-800 flex items-center justify-center">
+            <FaFutbol className="text-green-400/30 text-5xl" />
           </div>
-          <div className="absolute top-3 right-3 bg-green-600/90 text-white text-[10px] font-black px-2 py-1 rounded-full uppercase tracking-widest">
-            R{court.price_per_hour}/hr
-          </div>
+        )}
+        <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent" />
+        <div className="absolute bottom-3 left-3">
+          <h3
+            className="text-white font-black text-base uppercase tracking-wider drop-shadow"
+            style={{ fontFamily: "Impact, Arial Black, sans-serif" }}
+          >
+            {court.name}
+          </h3>
         </div>
-        <div className="p-4">
-          <Link href="/bookings">
-            <motion.span
-              className="flex items-center justify-center gap-2 w-full py-2.5 rounded-xl text-[11px] font-black uppercase tracking-widest text-white"
-              whileHover={{ scale: 1.04 }}
-              whileTap={{ scale: 0.96 }}
-              style={{
-                background: "linear-gradient(135deg, #16a34a 0%, #22c55e 100%)",
-                boxShadow: "0 0 15px rgba(34,197,94,0.4)",
-              }}
-            >
-              BOOK NOW <FaArrowRight size={9} />
-            </motion.span>
-          </Link>
+        <div className="absolute top-3 right-3 bg-green-600/90 text-white text-[10px] font-black px-2 py-1 rounded-full uppercase tracking-widest">
+          R{court.price_per_hour}/hr
         </div>
       </Link>
+      <div className="p-4">
+        <Link href={bookingHref} className="block w-full">
+          <motion.span
+            className="flex items-center justify-center gap-2 w-full py-2.5 rounded-xl text-[11px] font-black uppercase tracking-widest text-white"
+            whileHover={{ scale: 1.04 }}
+            whileTap={{ scale: 0.96 }}
+            style={{
+              background: "linear-gradient(135deg, #16a34a 0%, #22c55e 100%)",
+              boxShadow: "0 0 15px rgba(34,197,94,0.4)",
+            }}
+          >
+            BOOK NOW <FaArrowRight size={9} />
+          </motion.span>
+        </Link>
+      </div>
     </motion.div>
   );
 }
@@ -548,7 +548,7 @@ function MyBookingsTab({
         </div>
       ) : error ? (
         <div className="text-center py-20 text-red-400">{error}</div>
-      ) : bookings.length === 0 ? (
+      ) : authStatus === "authenticated" && bookings.length === 0 ? (
         <div className="bg-gray-900 border border-gray-800 rounded-2xl p-16 text-center shadow-xl">
           <div className="inline-flex items-center justify-center w-20 h-20 rounded-full bg-gray-800 border border-gray-700 mb-6">
             <FaFutbol className="text-4xl text-gray-600" />
@@ -603,7 +603,7 @@ function MyBookingsTab({
                     {booking.court?.image && (
                       <div className="flex-shrink-0 w-20 h-20 rounded-xl overflow-hidden border border-gray-700">
                         <Image
-                          src={`/images/courts/${booking.court.image}`}
+                          src={courtImageUrl(booking.court.image)}
                           alt={booking.court.name}
                           width={80}
                           height={80}
@@ -752,7 +752,7 @@ function MyBookingsTab({
                 >
                   {booking.court?.image ? (
                     <Image
-                      src={`/images/courts/${booking.court.image}`}
+                      src={courtImageUrl(booking.court.image) || "/images/courts/court-1.jpg"}
                       alt={booking.court.name}
                       fill
                       className="object-cover opacity-40 group-hover:opacity-60 transition-opacity"
@@ -826,7 +826,7 @@ function MyBookingsTab({
                 >
                   {booking.court?.image ? (
                     <Image
-                      src={`/images/courts/${booking.court.image}`}
+                      src={courtImageUrl(booking.court.image) || "/images/courts/court-1.jpg"}
                       alt={booking.court.name}
                       fill
                       className="object-cover opacity-30"
@@ -944,7 +944,7 @@ function MyBookingsTab({
                   <div className="relative aspect-square bg-gray-800">
                     {booking.court?.image ? (
                       <Image
-                        src={`/images/courts/${booking.court.image}`}
+                        src={courtImageUrl(booking.court.image) || "/images/courts/court-1.jpg"}
                         alt={booking.court.name}
                         fill
                         className="object-cover"
@@ -1031,7 +1031,7 @@ function MyBookingsTab({
                       {booking.court?.image && (
                         <div className="flex-shrink-0 w-14 h-14 rounded-lg overflow-hidden border border-green-700/50">
                           <Image
-                            src={`/images/courts/${booking.court.image}`}
+                            src={courtImageUrl(booking.court.image) || "/images/courts/court-1.jpg"}
                             alt={booking.court.name}
                             width={56}
                             height={56}
@@ -1209,7 +1209,10 @@ const BookingsPage = () => {
   useEffect(() => {
     if (typeof window !== "undefined") {
       const dismissed = localStorage.getItem("bookings_tutorial_dismissed");
-      if (!dismissed) setShowTutorial(true);
+      if (!dismissed) {
+        const timer = setTimeout(() => setShowTutorial(true), 0);
+        return () => clearTimeout(timer);
+      }
     }
   }, []);
 
@@ -1228,11 +1231,14 @@ const BookingsPage = () => {
   };
 
   useEffect(() => {
-    if (authStatus === "authenticated") {
-      fetchBookings();
-    } else if (authStatus === "unauthenticated") {
-      setLoading(false);
-    }
+    const timer = setTimeout(() => {
+      if (authStatus === "authenticated") {
+        fetchBookings();
+      } else if (authStatus === "unauthenticated") {
+        setLoading(false);
+      }
+    }, 0);
+    return () => clearTimeout(timer);
   }, [authStatus]);
 
   // Fetch courts
@@ -1267,9 +1273,10 @@ const BookingsPage = () => {
   };
 
   const handleTabChange = (idx) => {
-    // BOOK COURT → navigate to homepage courts section
+    // BOOK COURT → show native courts grid inline
     if (idx === 0) {
-      router.push("/");
+      setPrevTab(activeTab);
+      setActiveTab(0);
       return;
     }
     // BOOK EVENT → navigate to events page
@@ -1411,7 +1418,7 @@ const BookingsPage = () => {
                 animate={{ opacity: 1 }}
                 transition={{ delay: 0.4 }}
               >
-                <Link href="/">
+                <Link href="/courts" className="inline-block">
                   <motion.span
                     className="inline-flex items-center gap-2 px-8 py-3.5 rounded-xl text-sm font-black uppercase tracking-widest text-white"
                     whileHover={{

@@ -17,7 +17,7 @@ const PRIVATE_PREFIXES = [
   '/api/profile/',
   '/admin',
   '/bookings',
-  '/book/manage/',
+  '/book',
   '/account',
   '/profile',
   '/checkout',

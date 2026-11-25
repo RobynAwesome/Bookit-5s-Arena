@@ -35,3 +35,22 @@ test('Add Court keeps the previous camel-case hourly-price alias and rejects inv
   assert.equal(parseCourtCreatePayload({ name: 'Court', price_per_hour: 0 }).error, 'Enter a court name and a positive hourly price');
   assert.equal(parseCourtCreatePayload({ name: ' ', price_per_hour: 400 }).error, 'Enter a court name and a positive hourly price');
 });
+
+test('Add Court validates multi-venue metadata and contact email cleanly', () => {
+  const withVenue = parseCourtCreatePayload({
+    name: 'North Pitch',
+    price_per_hour: 450,
+    businessName: '  Company B  ',
+    venueName: '  Milnerton North  ',
+    contactEmail: ' North@CompanyB.invalid ',
+  });
+  assert.equal(withVenue.error, undefined);
+  assert.equal(withVenue.value.businessName, 'Company B');
+  assert.equal(withVenue.value.venueName, 'Milnerton North');
+  assert.equal(withVenue.value.contactEmail, 'north@companyb.invalid');
+
+  assert.equal(
+    parseCourtCreatePayload({ name: 'North Pitch', price_per_hour: 450, contactEmail: 'not-an-email' }).error,
+    'Enter a valid venue contact email'
+  );
+});

@@ -11,8 +11,61 @@ import BookingFallback from '@/components/booking/BookingFallback';
 // ─── Court Card ──────────────────────────────────────────────────────────────
 
 function CourtCard({ court, index }) {
+  const bookingHref = court.bookingHref || `/book?courtId=${encodeURIComponent(String(court._id))}`;
+  const detailHref = !court.galleryOnly && court._id ? `/courts/${encodeURIComponent(String(court._id))}` : null;
   const imageSrc = courtImageUrl(court.image);
   const imageFallback = courtImageFallbackUrl(normalizeCourtImageFilename(court.image));
+
+  const cardMedia = (
+    <div className="relative h-56 overflow-hidden">
+      {imageSrc ? (
+        <>
+          <motion.img
+            src={imageSrc}
+            alt={court.name}
+            loading="lazy"
+            className="w-full h-full object-cover"
+            onError={(e) => {
+              if (imageFallback && e.currentTarget.src !== imageFallback) {
+                e.currentTarget.src = imageFallback;
+              }
+            }}
+            whileHover={{ scale: 1.1, filter: 'brightness(1.15)' }}
+            animate={{ scale: [1, 1.04, 1] }}
+            transition={{
+              scale: { duration: 12, repeat: Infinity, ease: 'easeInOut', repeatType: 'loop' },
+              filter: { duration: 0.8, ease: 'easeOut' },
+            }}
+            style={{ willChange: 'transform' }}
+          />
+          {/* Gradient overlays */}
+          <div className="absolute inset-0" style={{ background: 'linear-gradient(to top, rgba(0,0,0,0.9) 0%, rgba(0,0,0,0.2) 40%, transparent 60%)' }} />
+          <div className="absolute inset-0 opacity-0 group-hover:opacity-100 transition-opacity duration-500" style={{ background: 'linear-gradient(135deg, rgba(34,197,94,0.15) 0%, transparent 50%)' }} />
+
+          {!court.galleryOnly && <div className="absolute top-4 right-4 flex items-center gap-1.5 rounded-full bg-black/60 px-2.5 py-1 backdrop-blur-md border border-white/10">
+            <motion.div className="w-2 h-2 rounded-full bg-green-400" animate={{ scale: [1, 1.4, 1], opacity: [1, 0.5, 1] }} transition={{ duration: 2, repeat: Infinity }} />
+            <span className="text-[9px] uppercase tracking-wider text-green-400 font-bold">Check times</span>
+          </div>}
+        </>
+      ) : (
+        <div className="h-56 bg-gray-800/80 flex items-center justify-center">
+          <motion.div animate={{ rotate: [0, 360] }} transition={{ duration: 20, repeat: Infinity, ease: 'linear' }}>
+            <FaFutbol className="text-yellow-500/40 text-6xl" />
+          </motion.div>
+        </div>
+      )}
+
+      {/* Court name overlay on image */}
+      <div className="absolute bottom-0 left-0 right-0 p-5">
+        <h3
+          className="font-black text-2xl uppercase text-white drop-shadow-[0_2px_8px_rgba(0,0,0,0.8)]"
+          style={{ fontFamily: 'Impact, Arial Black, sans-serif' }}
+        >
+          {court.name}
+        </h3>
+      </div>
+    </div>
+  );
 
   return (
     <motion.div
@@ -32,55 +85,13 @@ function CourtCard({ court, index }) {
           hover:shadow-[0_0_0_1px_rgba(74,222,128,0.3),0_0_50px_rgba(74,222,128,0.25),0_20px_60px_rgba(0,0,0,0.5)]"
         style={{ background: 'linear-gradient(180deg, rgba(17,24,39,0.9) 0%, rgba(5,10,20,0.95) 100%)' }}
       >
-        {/* Image */}
-        <div className="relative h-56 overflow-hidden">
-          {imageSrc ? (
-            <>
-              <motion.img
-                src={imageSrc}
-                alt={court.name}
-                loading="lazy"
-                className="w-full h-full object-cover"
-                onError={(e) => {
-                  if (imageFallback && e.currentTarget.src !== imageFallback) {
-                    e.currentTarget.src = imageFallback;
-                  }
-                }}
-                whileHover={{ scale: 1.1, filter: 'brightness(1.15)' }}
-                animate={{ scale: [1, 1.04, 1] }}
-                transition={{
-                  scale: { duration: 12, repeat: Infinity, ease: 'easeInOut', repeatType: 'loop' },
-                  filter: { duration: 0.8, ease: 'easeOut' },
-                }}
-                style={{ willChange: 'transform' }}
-              />
-              {/* Gradient overlays */}
-              <div className="absolute inset-0" style={{ background: 'linear-gradient(to top, rgba(0,0,0,0.9) 0%, rgba(0,0,0,0.2) 40%, transparent 60%)' }} />
-              <div className="absolute inset-0 opacity-0 group-hover:opacity-100 transition-opacity duration-500" style={{ background: 'linear-gradient(135deg, rgba(34,197,94,0.15) 0%, transparent 50%)' }} />
-
-              {!court.galleryOnly && <div className="absolute top-4 right-4 flex items-center gap-1.5 rounded-full bg-black/60 px-2.5 py-1 backdrop-blur-md border border-white/10">
-                <motion.div className="w-2 h-2 rounded-full bg-green-400" animate={{ scale: [1, 1.4, 1], opacity: [1, 0.5, 1] }} transition={{ duration: 2, repeat: Infinity }} />
-                <span className="text-[9px] uppercase tracking-wider text-green-400 font-bold">Check times</span>
-              </div>}
-            </>
-          ) : (
-            <div className="h-56 bg-gray-800/80 flex items-center justify-center">
-              <motion.div animate={{ rotate: [0, 360] }} transition={{ duration: 20, repeat: Infinity, ease: 'linear' }}>
-                <FaFutbol className="text-yellow-500/40 text-6xl" />
-              </motion.div>
-            </div>
-          )}
-
-          {/* Court name overlay on image */}
-          <div className="absolute bottom-0 left-0 right-0 p-5">
-            <h3
-              className="font-black text-2xl uppercase text-white drop-shadow-[0_2px_8px_rgba(0,0,0,0.8)]"
-              style={{ fontFamily: 'Impact, Arial Black, sans-serif' }}
-            >
-              {court.name}
-            </h3>
-          </div>
-        </div>
+        {detailHref ? (
+          <Link href={detailHref} className="block focus:outline-none">
+            {cardMedia}
+          </Link>
+        ) : (
+          cardMedia
+        )}
 
         {/* Content */}
         <div className="p-5">
@@ -110,7 +121,7 @@ function CourtCard({ court, index }) {
               <span className="text-gray-500 text-xs font-bold uppercase"> /hr</span>
             </div> : <span className="text-xs text-gray-400">Court photo</span>}
             {!court.galleryOnly && <Link
-              href={court.bookingHref || `/book?courtId=${encodeURIComponent(String(court._id))}`}
+              href={bookingHref}
               onClick={(e) => e.stopPropagation()}
             >
               <motion.span

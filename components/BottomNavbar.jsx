@@ -26,6 +26,7 @@ import {
 const USER_ITEMS = [
   { href: "/", icon: FaHome, label: "Home", color: "#22c55e" },
   { href: "/book", icon: FaFutbol, label: "Book", color: "#22c55e" },
+  { href: "/bookings", icon: FaCalendarAlt, label: "Bookings", color: "#3b82f6" },
   { href: "/fixtures", icon: FaListAlt, label: "Fixtures", color: "#f97316" },
   { href: "/play", icon: FaGamepad, label: "Play", color: "#eab308" },
   { href: "/news", icon: FaNewspaper, label: "Pulse", color: "#39d98a" },
@@ -84,6 +85,12 @@ const ADMIN_ITEMS = [
     icon: FaCalendarAlt,
     label: "Bookings",
     color: "#a855f7",
+  },
+  {
+    href: "/my-courts",
+    icon: FaFutbol,
+    label: "My Courts",
+    color: "#22c55e",
   },
   {
     href: "/admin/competitions",
@@ -168,8 +175,11 @@ export default function BottomNavbar() {
   };
 
   useEffect(() => {
-    setIsOpen(false);
-    setHoveredIndex(null);
+    const timer = setTimeout(() => {
+      setIsOpen(false);
+      setHoveredIndex(null);
+    }, 0);
+    return () => clearTimeout(timer);
   }, [pathname]);
 
   if (hideNavbar) return null;

@@ -6,6 +6,7 @@ import Booking from '@/models/Booking';
 import '@/models/Court';
 import { isAllowedBookingStartTime } from '@/lib/bookingSlots';
 import { canManageBooking } from '@/lib/bookings/bookingAccess';
+import { isCourtBookingRestricted, COURT_BOOKING_ROLE_MESSAGE } from '@/lib/roles';
 import { notifySavedBooking } from '@/lib/bookings/dispatchBookingCommunications';
 import { updateReservation, reservationError } from '@/lib/bookings/reservationOwnership';
 import { bookingResponse } from '@/lib/bookings/bookingResponse';
@@ -26,6 +27,9 @@ export async function GET(request, { params }) {
     }
 
     const session = await getAuthSession();
+    if (isCourtBookingRestricted(session?.user)) {
+      return privateResponse({ error: COURT_BOOKING_ROLE_MESSAGE }, { status: 403 });
+    }
 
     await connectDB();
     let booking = await Booking.findById(id).select('+guestManagementTokenHash').populate('court');
@@ -56,6 +60,9 @@ export async function PUT(request, { params }) {
     }
 
     const session = await getAuthSession();
+    if (isCourtBookingRestricted(session?.user)) {
+      return privateResponse({ error: COURT_BOOKING_ROLE_MESSAGE }, { status: 403 });
+    }
 
     await connectDB();
     let booking = await Booking.findById(id).select('+guestManagementTokenHash').populate('court');
@@ -69,6 +76,9 @@ export async function PUT(request, { params }) {
     }
 
     if (booking.status === 'cancelled') return privateResponse({ error: 'Cancelled bookings cannot be rescheduled' }, { status: 409 });
+    if (booking.court?.active === false) {
+      return privateResponse({ error: 'This court is unavailable for online booking.' }, { status: 409 });
+    }
 
     // Block edit within 8 hours of booking
     const bookingDateTime = bookingDateTimeToInstant(booking.date, booking.start_time);
@@ -156,6 +166,9 @@ export async function DELETE(request, { params }) {
     }
 
     const session = await getAuthSession();
+    if (isCourtBookingRestricted(session?.user)) {
+      return privateResponse({ error: COURT_BOOKING_ROLE_MESSAGE }, { status: 403 });
+    }
 
     await connectDB();
     let booking = await Booking.findById(id).select('+guestManagementTokenHash').populate('court');

@@ -2,6 +2,8 @@ export const dynamic = 'force-dynamic';
 import { NextResponse } from 'next/server';
 import connectDB from '@/lib/mongodb';
 import Court from '@/models/Court';
+import { getAuthSession } from '@/lib/getSession';
+import { isSuperAdmin, isCourtBookingRestricted, COURT_BOOKING_ROLE_MESSAGE } from '@/lib/roles';
 import { rateLimit } from '@/lib/rateLimit';
 import { verifyBotRequest } from '@/lib/security/botid';
 import { isAllowedBookingStartTime } from '@/lib/bookingSlots';
@@ -18,6 +20,14 @@ const toMinutes = (t) => {
 // POST /api/bookings/guest — reserve without login (pay at venue)
 export async function POST(request) {
   try {
+    const session = await getAuthSession().catch(() => null);
+    if (isCourtBookingRestricted(session?.user)) {
+      return NextResponse.json({ error: COURT_BOOKING_ROLE_MESSAGE }, { status: 403 });
+    }
+    if (session?.user && !isSuperAdmin(session.user.email)) {
+      return NextResponse.json({ error: 'Use your player account to book while signed in.' }, { status: 403 });
+    }
+
     const botVerification = await verifyBotRequest();
     if (botVerification.isBot) {
       return NextResponse.json({ error: 'Automated guest reservations are blocked.' }, { status: 403 });
@@ -81,6 +91,9 @@ export async function POST(request) {
 
     const court = await Court.findById(courtId);
     if (!court) return NextResponse.json({ error: 'Court not found.' }, { status: 404 });
+    if (court.active === false) {
+      return NextResponse.json({ error: 'This court is unavailable for online booking.' }, { status: 409 });
+    }
     const { idempotencyKey, idempotencyFingerprint } = reservationReplayIdentity(
       readIdempotencyKey(request), 'guest:' + guestEmail.trim().toLowerCase(), [courtId, date, start_time, duration, guestName.trim(), guestEmail.trim().toLowerCase(), guestPhone.replace(/\s/g, '')]);
     const existing = await findReservationReplay(idempotencyKey, idempotencyFingerprint);

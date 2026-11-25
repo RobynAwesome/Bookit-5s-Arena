@@ -16,6 +16,14 @@ export default function NewsletterPopup() {
   const uninterruptedJourney =
     pathname === '/book' ||
     pathname.startsWith('/book/') ||
+    pathname === '/bookings' ||
+    pathname.startsWith('/bookings/') ||
+    pathname === '/my-courts' ||
+    pathname.startsWith('/my-courts/') ||
+    pathname === '/courts/add' ||
+    (pathname.startsWith('/courts/') && pathname.endsWith('/edit')) ||
+    pathname === '/manager' ||
+    pathname.startsWith('/manager/') ||
     pathname === '/admin' ||
     pathname.startsWith('/admin/') ||
     pathname === '/login' ||

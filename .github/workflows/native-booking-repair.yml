@@ -19,7 +19,7 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci --ignore-scripts --no-audit --no-fund
-      - run: node --import tsx --test tests/unit/booking-dates.test.mjs tests/unit/court-input.test.mjs tests/unit/native-booking-security.test.mjs tests/unit/native-court-communications.test.mjs
+      - run: npm run test:native
       - run: npm run typecheck
       - run: npx playwright install --with-deps chromium
       - run: node --import tsx scripts/validate-native-booking-repair.mjs

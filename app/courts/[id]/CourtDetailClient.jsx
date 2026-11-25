@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { FaInfoCircle, FaCalendarAlt, FaStar, FaClock, FaMapMarkerAlt, FaFutbol } from 'react-icons/fa';
 import InfoTooltip from '@/components/InfoTooltip';
 import { normalizeAvailabilityLabel } from '@/lib/bookingSlots';
+import { courtImageUrl } from '@/lib/courtImage';
 
 const infoCardVariants = {
   hidden: { opacity: 0, y: 20 },
@@ -29,7 +30,7 @@ export default function CourtDetailClient({ court }) {
         <div
           className="court-card-bg w-full"
           style={{
-            backgroundImage: `url(/images/courts/${court.image})`,
+            backgroundImage: `url(${courtImageUrl(court.image) || '/images/courts/court-1.jpg'})`,
             backgroundSize: 'cover',
             backgroundPosition: 'center 42%',
             height: 'clamp(280px, 38vw, 360px)',

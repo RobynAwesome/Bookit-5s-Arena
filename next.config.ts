@@ -18,7 +18,7 @@ const nextConfig: NextConfig = {
     return config;
   },
 
-  allowedDevOrigins: ["192.168.101.106", "*.local", "localhost"],
+  allowedDevOrigins: ["192.168.101.106", "*.local", "localhost", "127.0.0.1"],
 
   images: {
     formats: ["image/avif", "image/webp"],

@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { defineConfig } from '@playwright/test';
 
 const baseURL = process.env.PLAYWRIGHT_BASE_URL || 'http://127.0.0.1:3002';
@@ -42,7 +43,7 @@ export default defineConfig({
   webServer: process.env.PLAYWRIGHT_BASE_URL
     ? undefined
     : {
-        command: 'npm run dev',
+        command: process.env.CI && fs.existsSync('.next/BUILD_ID') ? 'npm run start -- -p 3002 -H 127.0.0.1' : 'npm run dev',
         url: `${baseURL}/news`,
         reuseExistingServer: !process.env.CI,
         timeout: 120_000,

@@ -31,7 +31,7 @@ export default function ManagerNavbar({ session, connected }) {
         <Link href="/manager/dashboard" prefetch={false} className="flex min-h-[44px] items-center gap-2 shrink-0 md:gap-3">
           <div className="relative w-9 h-9 rounded-xl overflow-hidden border border-blue-500/30 bg-gray-900">
             <Image
-              src="/images/logo.png"
+              src="/images/brand/mark.png"
               alt="5s Arena"
               fill
               className="object-contain p-0.5"

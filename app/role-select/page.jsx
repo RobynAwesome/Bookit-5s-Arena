@@ -44,6 +44,13 @@ function RoleSelectInner() {
   const searchParams = useSearchParams();
   const [switching, setSwitching] = useState(null);
   const nextPath = searchParams.get("next");
+  const safeNext =
+    typeof nextPath === "string" &&
+    nextPath.startsWith("/") &&
+    !nextPath.startsWith("//") &&
+    !nextPath.startsWith("/\\")
+      ? nextPath
+      : null;
 
   useEffect(() => {
     if (status === "unauthenticated") {
@@ -54,17 +61,17 @@ function RoleSelectInner() {
       // Single-role users don't need to select — redirect straight home
       if (!roles || roles.length <= 1) {
         const fallbackRole = defaultActiveRole(session?.user?.email, roles || [session?.user?.role || "user"]);
-        const fallbackPath = nextPath || ROLE_CONFIG[fallbackRole]?.redirect || "/";
+        const fallbackPath = safeNext || ROLE_CONFIG[fallbackRole]?.redirect || "/";
         router.replace(fallbackPath);
       }
     }
-  }, [nextPath, router, session, status]);
+  }, [safeNext, router, session, status]);
 
   const handleSelect = async (role) => {
     setSwitching(role);
     await update({ activeRole: role });
     const cfg = ROLE_CONFIG[role];
-    router.replace(nextPath || cfg?.redirect || "/");
+    router.replace(safeNext || cfg?.redirect || "/");
   };
 
   if (status === "loading" || !session) {
@@ -86,7 +93,7 @@ function RoleSelectInner() {
         className="mb-8 flex flex-col items-center gap-3"
       >
         <div className="relative w-20 h-20">
-          <Image src="/images/logo.png" alt="5s Arena" fill className="object-contain" priority />
+          <Image src="/images/brand/mark.png" alt="5s Arena" fill sizes="80px" className="object-contain" priority />
         </div>
         <h1
           className="text-2xl font-black uppercase tracking-widest text-white"

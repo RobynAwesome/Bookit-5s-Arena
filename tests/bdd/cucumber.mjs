@@ -9,5 +9,5 @@ export default {
   tags:
     process.env.BDD_TAGS || "@critical and not @target and not @release-gate",
   parallel: 1,
-  publishQuiet: true,
+  publish: false,
 };

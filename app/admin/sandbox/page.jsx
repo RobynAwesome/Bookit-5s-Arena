@@ -72,13 +72,45 @@ export default function AdminSandboxPage() {
       return;
     }
 
-    if (status === "authenticated") {
-      loadSandboxInfo();
+    if (status !== "authenticated") {
+      return;
     }
+
+    let cancelled = false;
+    async function initSandboxInfo() {
+      try {
+        const response = await fetch("/api/admin/sandbox", { cache: "no-store" });
+        const payload = await response.json();
+        if (!response.ok) {
+          throw new Error(payload.error || "Failed to load sandbox info");
+        }
+        if (!cancelled) {
+          setConfig(payload.config);
+          setPresets(payload.presets || []);
+        }
+      } catch (loadError) {
+        if (!cancelled) {
+          setError(loadError.message);
+        }
+      } finally {
+        if (!cancelled) {
+          setLoading(false);
+        }
+      }
+    }
+
+    void initSandboxInfo();
+    return () => {
+      cancelled = true;
+    };
   }, [status, session, router]);
 
   useEffect(() => {
-    if (!runState?.sandboxId || !runState?.cmdId || runState?.status === "stopped") {
+    if (
+      !runState?.sandboxId ||
+      !runState?.cmdId ||
+      ["stopped", "stopping", "aborted", "failed"].includes(runState?.status)
+    ) {
       return undefined;
     }
 
@@ -183,7 +215,7 @@ export default function AdminSandboxPage() {
     );
   }
 
-  if (error || !config) {
+  if (!config) {
     return (
       <div className="min-h-screen bg-gray-950 flex items-center justify-center px-4 py-10">
         <div className="max-w-md w-full bg-gray-900 border border-red-900/30 rounded-3xl p-8 text-center">

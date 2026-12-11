@@ -34,7 +34,7 @@ const ROLE_CONFIG = {
     color: "#a78bfa",
     bg: "rgba(167,139,250,0.08)",
     border: "rgba(167,139,250,0.3)",
-    redirect: "/admin/bookings",
+    redirect: ROLE_REDIRECTS.security_guard,
   },
   user: {
     label: "Player",

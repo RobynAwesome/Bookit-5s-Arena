@@ -62,6 +62,10 @@ try {
     name: index.name, keys: index.key, unique: Boolean(index.unique), sparse: Boolean(index.sparse),
     partialFilterExpression: index.partialFilterExpression || null,
   }));
+  const slotClaimIndexes = collections.bookingslotclaims === null ? [] : (await db.collection('bookingslotclaims').indexes()).map(index => ({
+    name: index.name, keys: index.key, unique: Boolean(index.unique), sparse: Boolean(index.sparse),
+    partialFilterExpression: index.partialFilterExpression || null,
+  }));
   // Metadata/counts only: never initialize models, create collections, or read
   // another database's customer documents. Discovery is explicitly opt-in.
   let databaseCandidates = null;
@@ -102,6 +106,7 @@ try {
     courts: safeCourts,
     courtIndexes: indexes,
     bookingIndexes,
+    slotClaimIndexes,
     discoveryState,
     databaseCandidates,
     caveat: 'This report identifies data reachable through this URI; compare its target fingerprint with the intended deployment configuration before using the records.',

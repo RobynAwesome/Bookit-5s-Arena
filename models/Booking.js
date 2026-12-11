@@ -99,6 +99,8 @@ BookingSchema.index(
   },
 );
 
+// Reconciled with live bookit.bookings: MongoDB prohibits combining `sparse: true`
+// with `partialFilterExpression`; keep partialFilterExpression-only (`sparse: false`).
 BookingSchema.index(
   { paystackLastEventId: 1 },
   { partialFilterExpression: { paystackLastEventId: { $gt: '' } } },

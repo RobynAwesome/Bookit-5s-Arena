@@ -3,25 +3,72 @@
 // Consolidates split-brain `test` and `bookit` collections into `bookit`.
 // Defaults strictly to read-only `--dry-run`. Executing writes requires BOTH
 // `--execute` AND `--confirm-target=<targetFingerprint>` AND
-// `BOOKIT_ALLOW_ATLAS_CONSOLIDATION=true`. Outputs strictly sanitized metadata.
+// `BOOKIT_ALLOW_ATLAS_CONSOLIDATION=true`.
+// Blocks BEFORE ANY WRITE whenever unresolved collisions, dangling references,
+// slot-claim ownership mismatches, active overlaps, or index option mismatches exist.
+// Outputs strictly redacted metadata (counts, index specs, 12-char SHA-256 fingerprints).
 import { createHash } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { MongoClient } from 'mongodb';
+import { normalizeRoles } from '../lib/roles.js';
 
-const COLLECTIONS = [
+const TRACKED_COLLECTIONS = [
   'courts',
   'users',
   'bookings',
   'bookingslotclaims',
   'featureaccesses',
+  'bookingdeliveries',
+  'accountwelcomedeliveries',
   'googleapiconfigs',
   'newslettersubscribers',
+  'pageviews',
 ];
+
+const AUTHORITATIVE_BOOKIT_ONLY_COLLECTIONS = [
+  'courts',
+  'bookings',
+  'bookingslotclaims',
+  'featureaccesses',
+  'bookingdeliveries',
+  'accountwelcomedeliveries',
+];
+
+const ARCHIVE_OR_OPTIONAL_TEST_COLLECTIONS = new Set(['pageviews']);
 
 const fingerprint = (value) =>
   createHash('sha256').update(String(value)).digest('hex').slice(0, 12);
+
+export function sanitizeErrorMessage(error) {
+  const code = error?.code !== undefined ? `code=${error.code} ` : '';
+  const raw = String(error?.message || error || 'Unknown error');
+  const redacted = raw
+    .replace(/mongodb(?:\+srv)?:\/\/[^\s'"]+/gi, 'mongodb://<redacted>')
+    .replace(/dup key:\s*\{[^}]*\}/gi, 'dup key: {<redacted>}')
+    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '<redacted-email>');
+  return `${code}${redacted}`.trim();
+}
+
+function stableJson(value) {
+  if (value === null || value === undefined) return 'null';
+  if (typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
+  const entries = Object.keys(value)
+    .sort()
+    .map((k) => `${JSON.stringify(k)}:${stableJson(value[k])}`);
+  return `{${entries.join(',')}}`;
+}
+
+function keyOrderEquals(actualKey, expectedEntries) {
+  if (!actualKey || typeof actualKey !== 'object') return false;
+  const actualEntries = Object.entries(actualKey);
+  if (actualEntries.length !== expectedEntries.length) return false;
+  return expectedEntries.every(
+    ([expK, expV], idx) => actualEntries[idx][0] === expK && actualEntries[idx][1] === expV,
+  );
+}
 
 async function collectionStats(db, name) {
   const exists = await db.listCollections({ name }, { nameOnly: true }).hasNext();
@@ -38,23 +85,197 @@ async function collectionStats(db, name) {
       key: idx.key,
       unique: Boolean(idx.unique),
       sparse: Boolean(idx.sparse),
+      partialFilterExpression: idx.partialFilterExpression || null,
     })),
   };
 }
 
-function configKey(doc) {
-  if (doc?.serviceKey) return `serviceKey:${String(doc.serviceKey).trim().toLowerCase()}`;
-  if (doc?.key) return `key:${String(doc.key).trim().toLowerCase()}`;
-  if (doc?.name) return `name:${String(doc.name).trim().toLowerCase()}`;
-  return `id:${String(doc._id)}`;
+function hoursForSlot(startTime, duration) {
+  if (!/^(?:[01]\d|2[0-3]):00$/.test(String(startTime || ''))) return null;
+  const dur = Number(duration);
+  if (!Number.isInteger(dur) || dur < 1 || dur > 3) return null;
+  const baseHour = Number(String(startTime).slice(0, 2));
+  if (baseHour < 10 || baseHour + dur > 22) return null;
+  return Array.from({ length: dur }, (_, offset) => String(baseHour + offset).padStart(2, '0') + ':00');
 }
 
-function hoursForSlot(startTime, duration) {
-  if (!/^(?:[01]\d|2[0-3]):00$/.test(String(startTime || ''))) return [];
-  const dur = Number(duration);
-  if (!Number.isInteger(dur) || dur < 1 || dur > 12) return [];
-  const baseHour = Number(startTime.slice(0, 2));
-  return Array.from({ length: dur }, (_, offset) => String(baseHour + offset).padStart(2, '0') + ':00');
+function normalizeEmail(value) {
+  return typeof value === 'string' ? value.trim().toLowerCase() : '';
+}
+
+function normalizeReferralCode(value) {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function normalizeGoogleApiKey(doc) {
+  return typeof doc?.apiKey === 'string' ? doc.apiKey.trim().toLowerCase() : '';
+}
+
+function evaluateSlotOwnershipIndex(indexes) {
+  const idx = indexes.find((i) => i.name === 'booking_slot_ownership');
+  if (!idx) {
+    return { present: false, valid: false, reason: 'missing' };
+  }
+  const keyMatches = keyOrderEquals(idx.key, [
+    ['court', 1],
+    ['date', 1],
+    ['hour', 1],
+  ]);
+  const valid =
+    keyMatches &&
+    idx.unique === true &&
+    idx.sparse === false &&
+    idx.partialFilterExpression === null;
+  return {
+    present: true,
+    valid,
+    reason: valid ? 'valid' : 'key_or_options_mismatch',
+    observed: {
+      key: idx.key,
+      unique: idx.unique,
+      sparse: idx.sparse,
+      partialFilterExpression: idx.partialFilterExpression,
+    },
+  };
+}
+
+function evaluatePaystackIndex(indexes) {
+  const idx = indexes.find((i) => i.name === 'paystackLastEventId_1');
+  if (!idx) {
+    return { present: false, valid: true, reason: 'absent_will_match_model' };
+  }
+  const keyMatches = keyOrderEquals(idx.key, [['paystackLastEventId', 1]]);
+  const partialMatches =
+    stableJson(idx.partialFilterExpression) ===
+    stableJson({ paystackLastEventId: { $gt: '' } });
+  const valid = keyMatches && idx.unique === false && idx.sparse === false && partialMatches;
+  return {
+    present: true,
+    valid,
+    reason: valid ? 'matches_model' : 'options_conflict_with_model',
+    observed: {
+      key: idx.key,
+      unique: idx.unique,
+      sparse: idx.sparse,
+      partialFilterExpression: idx.partialFilterExpression,
+    },
+  };
+}
+
+function auditSlotOwnership(activeBookings, existingClaims) {
+  const requiredBySlotKey = new Map();
+  const malformedActiveBookings = [];
+  const activeBookingOverlaps = [];
+
+  for (const booking of activeBookings) {
+    const hours = hoursForSlot(booking.start_time, booking.duration);
+    if (!hours) {
+      malformedActiveBookings.push({
+        bookingFingerprint: fingerprint(booking._id),
+        courtFingerprint: fingerprint(booking.court),
+        date: typeof booking.date === 'string' ? booking.date : null,
+      });
+      continue;
+    }
+    for (const hour of hours) {
+      const slotKey = `${booking.court}:${booking.date}:${hour}`;
+      const prior = requiredBySlotKey.get(slotKey);
+      if (prior && String(prior.booking) !== String(booking._id)) {
+        activeBookingOverlaps.push({
+          slotFingerprint: fingerprint(slotKey),
+          firstBookingFingerprint: fingerprint(prior.booking),
+          secondBookingFingerprint: fingerprint(booking._id),
+        });
+      } else {
+        requiredBySlotKey.set(slotKey, {
+          booking: booking._id,
+          court: booking.court,
+          date: booking.date,
+          hour,
+        });
+      }
+    }
+  }
+
+  const existingBySlotKey = new Map();
+  const ownershipMismatches = [];
+  const orphanOrCancelledClaims = [];
+
+  for (const claim of existingClaims) {
+    const slotKey = `${claim.court}:${claim.date}:${claim.hour}`;
+    existingBySlotKey.set(slotKey, claim);
+    const required = requiredBySlotKey.get(slotKey);
+    if (!required) {
+      orphanOrCancelledClaims.push({
+        claimFingerprint: fingerprint(claim._id),
+        slotFingerprint: fingerprint(slotKey),
+        claimBookingFingerprint: fingerprint(claim.booking),
+      });
+    } else if (String(claim.booking) !== String(required.booking)) {
+      ownershipMismatches.push({
+        claimFingerprint: fingerprint(claim._id),
+        slotFingerprint: fingerprint(slotKey),
+        claimBookingFingerprint: fingerprint(claim.booking),
+        expectedBookingFingerprint: fingerprint(required.booking),
+      });
+    }
+  }
+
+  const missingSlotClaims = [];
+  for (const [slotKey, req] of requiredBySlotKey.entries()) {
+    if (!existingBySlotKey.has(slotKey)) {
+      missingSlotClaims.push({
+        booking: req.booking,
+        court: req.court,
+        date: req.date,
+        hour: req.hour,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+    }
+  }
+
+  return {
+    requiredSlotCount: requiredBySlotKey.size,
+    malformedActiveBookings,
+    activeBookingOverlaps,
+    ownershipMismatches,
+    orphanOrCancelledClaims,
+    missingSlotClaims,
+  };
+}
+
+function classifyPasswordState(testUser, bookitUser) {
+  const testPwd = typeof testUser.password === 'string' && testUser.password.length > 0 ? testUser.password : null;
+  const bookitPwd = typeof bookitUser.password === 'string' && bookitUser.password.length > 0 ? bookitUser.password : null;
+  if (!testPwd && !bookitPwd) return 'both_missing';
+  if (testPwd && !bookitPwd) return 'bookit_missing_password';
+  if (!testPwd && bookitPwd) return 'test_missing_password';
+  return testPwd === bookitPwd ? 'same_hash' : 'divergent_password_hashes';
+}
+
+function classifyUpdatedAt(testUser, bookitUser) {
+  const t = testUser.updatedAt ? new Date(testUser.updatedAt).getTime() : NaN;
+  const b = bookitUser.updatedAt ? new Date(bookitUser.updatedAt).getTime() : NaN;
+  if (!Number.isFinite(t) || !Number.isFinite(b)) return 'equal_or_unknown';
+  if (t > b) return 'test_newer';
+  if (b > t) return 'bookit_newer';
+  return 'equal_or_unknown';
+}
+
+function classifyCollectionDisposition(name, testCount, bookitCount) {
+  if (name === 'users') return 'consolidate_non_colliding_and_reconcile_collisions';
+  if (name === 'googleapiconfigs') return 'consolidate_by_apiKey_redacted';
+  if (name === 'newslettersubscribers') return 'consolidate_by_normalized_email';
+  if (AUTHORITATIVE_BOOKIT_ONLY_COLLECTIONS.includes(name)) {
+    return testCount > 0 ? 'blocked_unexpected_test_records' : 'authoritative_in_bookit';
+  }
+  if (ARCHIVE_OR_OPTIONAL_TEST_COLLECTIONS.has(name)) {
+    return testCount > 0 && bookitCount === 0
+      ? 'analytics_historical_in_test_retain_archive'
+      : 'analytics_non_blocking';
+  }
+  return testCount > 0 ? 'blocked_unmapped_populated_test_collection' : 'empty_or_bookit_only';
 }
 
 export async function runAtlasConsolidation({
@@ -64,6 +285,8 @@ export async function runAtlasConsolidation({
   execute = false,
   confirmTarget = '',
   allowEnv = process.env.BOOKIT_ALLOW_ATLAS_CONSOLIDATION === 'true',
+  reconcileEmailCollisions = false,
+  retireLegacyBookingIndex = false,
   outPath = null,
 } = {}) {
   if (!uri) {
@@ -79,7 +302,7 @@ export async function runAtlasConsolidation({
     }
     if (confirmTarget !== targetFingerprint) {
       throw new Error(
-        `Refusing --execute: --confirm-target (${confirmTarget || 'missing'}) does not match targetFingerprint (${targetFingerprint}).`
+        `Refusing --execute: --confirm-target (${confirmTarget || 'missing'}) does not match targetFingerprint (${targetFingerprint}).`,
       );
     }
   }
@@ -91,149 +314,543 @@ export async function runAtlasConsolidation({
     const bookitDb = client.db(bookitDbName);
     const testDb = client.db(testDbName);
 
-    const readStats = async (db) => {
-      const entries = await Promise.all(COLLECTIONS.map(async (c) => [c, await collectionStats(db, c)]));
+    const [bookitColList, testColList] = await Promise.all([
+      bookitDb.listCollections({}, { nameOnly: true }).toArray(),
+      testDb.listCollections({}, { nameOnly: true }).toArray(),
+    ]);
+    const allCollectionNames = Array.from(
+      new Set([
+        ...TRACKED_COLLECTIONS,
+        ...bookitColList.map((c) => c.name),
+        ...testColList.map((c) => c.name),
+      ]),
+    ).sort();
+
+    const readTrackedStats = async (db) => {
+      const entries = await Promise.all(
+        TRACKED_COLLECTIONS.map(async (c) => [c, await collectionStats(db, c)]),
+      );
       return Object.fromEntries(entries);
     };
 
-    const [beforeBookit, beforeTest] = await Promise.all([readStats(bookitDb), readStats(testDb)]);
+    const [beforeBookit, beforeTest] = await Promise.all([
+      readTrackedStats(bookitDb),
+      readTrackedStats(testDb),
+    ]);
 
-    const [bookitUsers, testUsers, bookitConfigs, testConfigs, bookitSubs, testSubs, bookitCourts, activeBookings] =
-      await Promise.all([
-        bookitDb.collection('users').find({}, { projection: { _id: 1, email: 1 } }).toArray(),
-        testDb.collection('users').find({}).toArray(),
-        bookitDb.collection('googleapiconfigs').find({}, { projection: { _id: 1, serviceKey: 1, key: 1, name: 1 } }).toArray(),
-        testDb.collection('googleapiconfigs').find({}).toArray(),
-        bookitDb.collection('newslettersubscribers').find({}, { projection: { _id: 1, email: 1 } }).toArray(),
-        testDb.collection('newslettersubscribers').find({}).toArray(),
-        bookitDb.collection('courts').find({}, { projection: { _id: 1, owner: 1 } }).toArray(),
-        bookitDb.collection('bookings').find({ status: { $ne: 'cancelled' } }, { projection: { _id: 1, court: 1, date: 1, start_time: 1, duration: 1 } }).toArray(),
+    const collectionImpactMap = {};
+    const blockers = [];
+
+    for (const colName of allCollectionNames) {
+      const bookitExists = bookitColList.some((c) => c.name === colName);
+      const testExists = testColList.some((c) => c.name === colName);
+      const [bookitCount, testCount] = await Promise.all([
+        bookitExists ? bookitDb.collection(colName).countDocuments() : Promise.resolve(0),
+        testExists ? testDb.collection(colName).countDocuments() : Promise.resolve(0),
       ]);
-
-    const bookitEmails = new Set(bookitUsers.map((u) => String(u.email || '').trim().toLowerCase()).filter(Boolean));
-    const bookitUserIds = new Set(bookitUsers.map((u) => String(u._id)));
-
-    const usersToCopy = [];
-    const collidingUsersSkipped = [];
-    for (const u of testUsers) {
-      const normEmail = String(u.email || '').trim().toLowerCase();
-      if ((normEmail && bookitEmails.has(normEmail)) || bookitUserIds.has(String(u._id))) {
-        collidingUsersSkipped.push({
-          testUserIdFingerprint: fingerprint(u._id),
-          emailFingerprint: normEmail ? fingerprint(normEmail) : null,
-          reason: 'already_exists_in_bookit_preserved_owner_id',
+      const disposition = classifyCollectionDisposition(colName, testCount, bookitCount);
+      if (bookitCount > 0 || testCount > 0 || TRACKED_COLLECTIONS.includes(colName)) {
+        collectionImpactMap[colName] = {
+          testCount,
+          bookitCount,
+          disposition,
+        };
+      }
+      if (disposition === 'blocked_unexpected_test_records') {
+        blockers.push({
+          code: 'UNEXPECTED_POPULATED_TEST_COLLECTION',
+          collection: colName,
+          testCount,
         });
-      } else {
-        usersToCopy.push(u);
+      } else if (disposition === 'blocked_unmapped_populated_test_collection') {
+        blockers.push({
+          code: 'UNMAPPED_POPULATED_TEST_COLLECTION',
+          collection: colName,
+          testCount,
+        });
       }
     }
 
-    const bookitConfigKeys = new Set(bookitConfigs.map(configKey));
-    const configsToCopy = testConfigs.filter((doc) => !bookitConfigKeys.has(configKey(doc)));
+    const [
+      bookitUsers,
+      testUsers,
+      bookitConfigs,
+      testConfigs,
+      bookitSubs,
+      testSubs,
+      bookitCourts,
+      bookitAllBookings,
+      existingClaims,
+    ] = await Promise.all([
+      bookitDb.collection('users').find({}).toArray(),
+      testDb.collection('users').find({}).toArray(),
+      bookitDb.collection('googleapiconfigs').find({}, { projection: { _id: 1, apiKey: 1 } }).toArray(),
+      testDb.collection('googleapiconfigs').find({}).toArray(),
+      bookitDb.collection('newslettersubscribers').find({}, { projection: { _id: 1, email: 1 } }).toArray(),
+      testDb.collection('newslettersubscribers').find({}).toArray(),
+      bookitDb.collection('courts').find({}, { projection: { _id: 1, owner: 1, staffAssignments: 1 } }).toArray(),
+      bookitDb
+        .collection('bookings')
+        .find({}, { projection: { _id: 1, court: 1, user: 1, date: 1, start_time: 1, duration: 1, status: 1 } })
+        .toArray(),
+      bookitDb
+        .collection('bookingslotclaims')
+        .find({}, { projection: { _id: 1, booking: 1, court: 1, date: 1, hour: 1 } })
+        .toArray(),
+    ]);
 
-    const bookitSubEmails = new Set(bookitSubs.map((s) => String(s.email || '').trim().toLowerCase()).filter(Boolean));
-    const bookitSubIds = new Set(bookitSubs.map((s) => String(s._id)));
-    const subsToCopy = testSubs.filter((s) => {
-      const em = String(s.email || '').trim().toLowerCase();
-      return !(em && bookitSubEmails.has(em)) && !bookitSubIds.has(String(s._id));
-    });
+    // ── 1. User identity, collision & reconciliation audit ───────────────────
+    const bookitByEmail = new Map();
+    const bookitById = new Map();
+    const bookitByReferral = new Map();
+    for (const u of bookitUsers) {
+      bookitById.set(String(u._id), u);
+      const em = normalizeEmail(u.email);
+      if (em) bookitByEmail.set(em, u);
+      const ref = normalizeReferralCode(u.referralCode);
+      if (ref) bookitByReferral.set(ref, u);
+    }
 
-    const resolvedCourtOwnersBefore = bookitCourts.filter((c) => c.owner && bookitUserIds.has(String(c.owner))).length;
-    const legacyBookingIndexPresentBefore = beforeBookit.bookings.indexes.some((i) => i.name === 'court_1_date_1_start_time_1');
-    const slotOwnershipIndexPresentBefore = beforeBookit.bookingslotclaims.indexes.some((i) => i.name === 'booking_slot_ownership');
+    const seenTestEmails = new Map();
+    const seenTestReferrals = new Map();
+    const intraTestEmailDuplicates = [];
+    const intraTestReferralCodeDuplicates = [];
+    const emailCollisions = [];
+    const idCollisions = [];
+    const referralCodeCollisions = [];
+    const usersToCopy = [];
+    const safeEmailReconciliations = [];
+    const skippedTestUserIds = new Set();
 
-    const existingClaims = await bookitDb.collection('bookingslotclaims').find({}, { projection: { court: 1, date: 1, hour: 1 } }).toArray();
-    const existingClaimKeys = new Set(existingClaims.map((c) => `${c.court}:${c.date}:${c.hour}`));
-    const missingSlotClaims = [];
-    for (const booking of activeBookings) {
-      for (const hour of hoursForSlot(booking.start_time, booking.duration)) {
-        const key = `${booking.court}:${booking.date}:${hour}`;
-        if (!existingClaimKeys.has(key)) {
-          existingClaimKeys.add(key);
-          missingSlotClaims.push({
-            booking: booking._id,
-            court: booking.court,
-            date: booking.date,
-            hour,
-            createdAt: new Date(),
-            updatedAt: new Date(),
+    for (const u of testUsers) {
+      const idStr = String(u._id);
+      const normEmail = normalizeEmail(u.email);
+      const ref = normalizeReferralCode(u.referralCode);
+
+      if (normEmail) {
+        if (seenTestEmails.has(normEmail)) {
+          intraTestEmailDuplicates.push({
+            emailFingerprint: fingerprint(normEmail),
+            firstUserIdFingerprint: fingerprint(seenTestEmails.get(normEmail)),
+            secondUserIdFingerprint: fingerprint(idStr),
+          });
+        } else {
+          seenTestEmails.set(normEmail, idStr);
+        }
+      }
+
+      if (ref) {
+        if (seenTestReferrals.has(ref)) {
+          intraTestReferralCodeDuplicates.push({
+            referralCodeFingerprint: fingerprint(ref),
+            firstUserIdFingerprint: fingerprint(seenTestReferrals.get(ref)),
+            secondUserIdFingerprint: fingerprint(idStr),
+          });
+        } else {
+          seenTestReferrals.set(ref, idStr);
+        }
+      }
+
+      const bookitIdMatch = bookitById.get(idStr);
+      const bookitEmailMatch = normEmail ? bookitByEmail.get(normEmail) : undefined;
+      const bookitReferralMatch = ref ? bookitByReferral.get(ref) : undefined;
+
+      if (bookitIdMatch && normalizeEmail(bookitIdMatch.email) !== normEmail) {
+        idCollisions.push({
+          userIdFingerprint: fingerprint(idStr),
+          testEmailFingerprint: normEmail ? fingerprint(normEmail) : null,
+          bookitEmailFingerprint: normalizeEmail(bookitIdMatch.email)
+            ? fingerprint(normalizeEmail(bookitIdMatch.email))
+            : null,
+        });
+        skippedTestUserIds.add(idStr);
+        continue;
+      }
+
+      if (bookitEmailMatch || bookitIdMatch) {
+        const targetUser = bookitEmailMatch || bookitIdMatch;
+        const passwordState = classifyPasswordState(u, targetUser);
+        const testRoles = normalizeRoles(normEmail, u.roles || [u.role || 'user']);
+        const bookitRoles = normalizeRoles(
+          normalizeEmail(targetUser.email),
+          targetUser.roles || [targetUser.role || 'user'],
+        );
+        const mergedRoles = normalizeRoles(normalizeEmail(targetUser.email), [
+          ...bookitRoles,
+          ...testRoles,
+        ]);
+        const rolesMatch =
+          bookitRoles.length === testRoles.length &&
+          bookitRoles.every((r) => testRoles.includes(r));
+        const record = {
+          testUserIdFingerprint: fingerprint(idStr),
+          bookitUserIdFingerprint: fingerprint(targetUser._id),
+          emailFingerprint: normEmail ? fingerprint(normEmail) : null,
+          sameObjectId: String(targetUser._id) === idStr,
+          passwordState,
+          rolesMatch,
+          updatedAtComparison: classifyUpdatedAt(u, targetUser),
+          requiresReconciliation: true,
+        };
+        emailCollisions.push(record);
+        if (String(targetUser._id) !== idStr) {
+          skippedTestUserIds.add(idStr);
+        }
+
+        if (reconcileEmailCollisions && passwordState !== 'divergent_password_hashes') {
+          const patch = {};
+          if (passwordState === 'bookit_missing_password' && typeof u.password === 'string' && u.password) {
+            patch.password = u.password;
+          }
+          if (
+            mergedRoles.length !== bookitRoles.length ||
+            mergedRoles.some((r) => !bookitRoles.includes(r))
+          ) {
+            patch.roles = mergedRoles;
+          }
+          if (!targetUser.username && typeof u.username === 'string' && u.username.trim()) {
+            patch.username = u.username.trim();
+          }
+          if (!targetUser.profileImage && typeof u.profileImage === 'string' && u.profileImage) {
+            patch.profileImage = u.profileImage;
+          }
+          safeEmailReconciliations.push({
+            bookitUserId: targetUser._id,
+            patch,
+            record,
+          });
+        }
+        continue;
+      }
+
+      if (bookitReferralMatch) {
+        referralCodeCollisions.push({
+          referralCodeFingerprint: fingerprint(ref),
+          testUserIdFingerprint: fingerprint(idStr),
+          bookitUserIdFingerprint: fingerprint(bookitReferralMatch._id),
+        });
+        continue;
+      }
+
+      usersToCopy.push({
+        ...u,
+        ...(normEmail ? { email: normEmail } : {}),
+      });
+    }
+
+    if (intraTestEmailDuplicates.length) {
+      blockers.push({ code: 'INTRA_TEST_EMAIL_DUPLICATE', count: intraTestEmailDuplicates.length });
+    }
+    if (intraTestReferralCodeDuplicates.length) {
+      blockers.push({
+        code: 'INTRA_TEST_REFERRAL_CODE_DUPLICATE',
+        count: intraTestReferralCodeDuplicates.length,
+      });
+    }
+    if (idCollisions.length) {
+      blockers.push({ code: 'USER_ID_COLLISION', count: idCollisions.length });
+    }
+    if (referralCodeCollisions.length) {
+      blockers.push({ code: 'USER_REFERRAL_CODE_COLLISION', count: referralCodeCollisions.length });
+    }
+    if (emailCollisions.length) {
+      if (!reconcileEmailCollisions) {
+        blockers.push({ code: 'UNRECONCILED_EMAIL_COLLISION', count: emailCollisions.length });
+      } else {
+        const divergent = emailCollisions.filter(
+          (c) => c.passwordState === 'divergent_password_hashes',
+        );
+        if (divergent.length) {
+          blockers.push({
+            code: 'DIVERGENT_PASSWORD_HASHES_ON_EMAIL_COLLISION',
+            count: divergent.length,
           });
         }
       }
     }
 
+    // ── 2. Reference integrity across courts, staffAssignments, bookings & referrals ─
+    const projectedBookitUserIds = new Set([
+      ...bookitUsers.map((u) => String(u._id)),
+      ...usersToCopy.map((u) => String(u._id)),
+    ]);
+
+    const unresolvedReferences = [];
+    let resolvedCourtOwnersAfter = 0;
+
+    for (const court of bookitCourts) {
+      const ownerId = court.owner ? String(court.owner) : null;
+      if (ownerId && projectedBookitUserIds.has(ownerId)) {
+        resolvedCourtOwnersAfter += 1;
+      } else {
+        unresolvedReferences.push({
+          kind: 'court.owner',
+          entityFingerprint: fingerprint(court._id),
+          targetUserFingerprint: ownerId ? fingerprint(ownerId) : null,
+        });
+      }
+      if (Array.isArray(court.staffAssignments)) {
+        for (const assignment of court.staffAssignments) {
+          const staffUserId = assignment?.user ? String(assignment.user) : null;
+          if (!staffUserId || !projectedBookitUserIds.has(staffUserId)) {
+            unresolvedReferences.push({
+              kind: 'court.staffAssignments.user',
+              entityFingerprint: fingerprint(court._id),
+              targetUserFingerprint: staffUserId ? fingerprint(staffUserId) : null,
+            });
+          }
+        }
+      }
+    }
+
+    for (const booking of bookitAllBookings) {
+      if (booking.user) {
+        const userId = String(booking.user);
+        if (!projectedBookitUserIds.has(userId)) {
+          unresolvedReferences.push({
+            kind: 'booking.user',
+            entityFingerprint: fingerprint(booking._id),
+            targetUserFingerprint: fingerprint(userId),
+          });
+        }
+      }
+    }
+
+    for (const u of usersToCopy) {
+      if (u.referredBy && skippedTestUserIds.has(String(u.referredBy))) {
+        unresolvedReferences.push({
+          kind: 'user.referredBy_colliding_test_id',
+          entityFingerprint: fingerprint(u._id),
+          targetUserFingerprint: fingerprint(u.referredBy),
+        });
+      }
+      if (Array.isArray(u.referralChain)) {
+        for (const entry of u.referralChain) {
+          if (entry?.user && skippedTestUserIds.has(String(entry.user))) {
+            unresolvedReferences.push({
+              kind: 'user.referralChain.user_colliding_test_id',
+              entityFingerprint: fingerprint(u._id),
+              targetUserFingerprint: fingerprint(entry.user),
+            });
+          }
+        }
+      }
+    }
+
+    if (unresolvedReferences.length) {
+      blockers.push({ code: 'UNRESOLVED_USER_REFERENCE', count: unresolvedReferences.length });
+    }
+
+    // ── 3. GoogleApiConfig deduplication strictly on `apiKey` (redacted) ─────
+    const bookitApiKeySet = new Set();
+    for (const cfg of bookitConfigs) {
+      const k = normalizeGoogleApiKey(cfg);
+      if (k) bookitApiKeySet.add(k);
+    }
+    const seenTestApiKeys = new Set();
+    const configsToCopy = [];
+    const invalidGoogleApiConfigs = [];
+    const duplicateTestGoogleApiKeys = [];
+
+    for (const cfg of testConfigs) {
+      const apiKey = normalizeGoogleApiKey(cfg);
+      if (!apiKey) {
+        invalidGoogleApiConfigs.push({ docFingerprint: fingerprint(cfg._id) });
+        continue;
+      }
+      if (seenTestApiKeys.has(apiKey)) {
+        duplicateTestGoogleApiKeys.push({ apiKeyFingerprint: fingerprint(apiKey) });
+        continue;
+      }
+      seenTestApiKeys.add(apiKey);
+      if (!bookitApiKeySet.has(apiKey)) {
+        configsToCopy.push({ ...cfg, apiKey });
+      }
+    }
+
+    if (invalidGoogleApiConfigs.length) {
+      blockers.push({ code: 'MISSING_GOOGLE_API_KEY_FIELD', count: invalidGoogleApiConfigs.length });
+    }
+    if (duplicateTestGoogleApiKeys.length) {
+      blockers.push({ code: 'DUPLICATE_TEST_GOOGLE_API_KEY', count: duplicateTestGoogleApiKeys.length });
+    }
+
+    // ── 4. Newsletter subscribers deduplication ──────────────────────────────
+    const bookitSubEmails = new Set(bookitSubs.map((s) => normalizeEmail(s.email)).filter(Boolean));
+    const bookitSubIds = new Set(bookitSubs.map((s) => String(s._id)));
+    const subsToCopy = testSubs.filter((s) => {
+      const em = normalizeEmail(s.email);
+      return !(em && bookitSubEmails.has(em)) && !bookitSubIds.has(String(s._id));
+    });
+
+    // ── 5. Slot ownership & index contract verification ──────────────────────
+    const activeBookings = bookitAllBookings.filter((b) => b.status !== 'cancelled');
+    const slotAuditBefore = auditSlotOwnership(activeBookings, existingClaims);
+    const slotIndexCheckBefore = evaluateSlotOwnershipIndex(beforeBookit.bookingslotclaims.indexes);
+    const paystackIndexCheckBefore = evaluatePaystackIndex(beforeBookit.bookings.indexes);
+    const legacyBookingIndexPresentBefore = beforeBookit.bookings.indexes.some(
+      (i) => i.name === 'court_1_date_1_start_time_1',
+    );
+
+    if (slotAuditBefore.malformedActiveBookings.length) {
+      blockers.push({
+        code: 'MALFORMED_ACTIVE_BOOKING_SLOT',
+        count: slotAuditBefore.malformedActiveBookings.length,
+      });
+    }
+    if (slotAuditBefore.activeBookingOverlaps.length) {
+      blockers.push({
+        code: 'ACTIVE_BOOKING_OVERLAP',
+        count: slotAuditBefore.activeBookingOverlaps.length,
+      });
+    }
+    if (slotAuditBefore.ownershipMismatches.length) {
+      blockers.push({
+        code: 'SLOT_CLAIM_OWNERSHIP_MISMATCH',
+        count: slotAuditBefore.ownershipMismatches.length,
+      });
+    }
+    if (slotAuditBefore.orphanOrCancelledClaims.length) {
+      blockers.push({
+        code: 'ORPHAN_OR_CANCELLED_SLOT_CLAIM',
+        count: slotAuditBefore.orphanOrCancelledClaims.length,
+      });
+    }
+    if (slotIndexCheckBefore.present && !slotIndexCheckBefore.valid) {
+      blockers.push({
+        code: 'INVALID_SLOT_OWNERSHIP_INDEX_OPTIONS',
+        observed: slotIndexCheckBefore.observed,
+      });
+    }
+    if (!paystackIndexCheckBefore.valid) {
+      blockers.push({
+        code: 'PAYSTACK_INDEX_OPTIONS_CONFLICT',
+        observed: paystackIndexCheckBefore.observed,
+      });
+    }
+
+    if (execute && blockers.length > 0) {
+      const codes = blockers.map((b) => b.code).join(', ');
+      const err = new Error(`Refusing --execute: unresolved migration blockers (${codes}). Zero writes performed.`);
+      err.blockers = blockers;
+      throw err;
+    }
+
     const actionsExecuted = {
       usersInserted: 0,
+      emailCollisionsReconciled: 0,
       googleApiConfigsInserted: 0,
       newsletterSubscribersInserted: 0,
       slotClaimsBackfilled: 0,
       slotOwnershipIndexEnsured: false,
       legacyBookingIndexDropped: false,
+      postBackfillOwnershipVerified: false,
     };
 
     if (execute) {
-      if (!slotOwnershipIndexPresentBefore) {
+      if (!slotIndexCheckBefore.present) {
         await bookitDb.collection('bookingslotclaims').createIndex(
           { court: 1, date: 1, hour: 1 },
-          { unique: true, name: 'booking_slot_ownership' }
+          { unique: true, name: 'booking_slot_ownership' },
         );
         actionsExecuted.slotOwnershipIndexEnsured = true;
       }
 
-      for (const claim of missingSlotClaims) {
+      for (const claim of slotAuditBefore.missingSlotClaims) {
         const res = await bookitDb.collection('bookingslotclaims').updateOne(
           { court: claim.court, date: claim.date, hour: claim.hour },
           { $setOnInsert: claim },
-          { upsert: true }
+          { upsert: true },
         );
         if (res.upsertedCount > 0) actionsExecuted.slotClaimsBackfilled += 1;
       }
 
+      for (const rec of safeEmailReconciliations) {
+        if (Object.keys(rec.patch).length > 0) {
+          const res = await bookitDb
+            .collection('users')
+            .updateOne({ _id: rec.bookitUserId }, { $set: rec.patch });
+          if (res.modifiedCount > 0) actionsExecuted.emailCollisionsReconciled += 1;
+        }
+      }
+
       for (const userDoc of usersToCopy) {
         const { _id, ...rest } = userDoc;
-        const normEmail = String(rest.email || '').trim().toLowerCase();
+        const normEmail = normalizeEmail(rest.email);
         const filter = normEmail ? { email: normEmail } : { _id };
-        const res = await bookitDb.collection('users').updateOne(
-          filter,
-          { $setOnInsert: { _id, ...rest } },
-          { upsert: true }
-        );
+        const res = await bookitDb
+          .collection('users')
+          .updateOne(filter, { $setOnInsert: { _id, ...rest } }, { upsert: true });
         if (res.upsertedCount > 0) actionsExecuted.usersInserted += 1;
       }
 
+      if (configsToCopy.length > 0) {
+        await bookitDb
+          .collection('googleapiconfigs')
+          .createIndex({ apiKey: 1 }, { unique: true, name: 'apiKey_1' });
+      }
       for (const cfgDoc of configsToCopy) {
-        try {
-          await bookitDb.collection('googleapiconfigs').insertOne(cfgDoc);
-          actionsExecuted.googleApiConfigsInserted += 1;
-        } catch (err) {
-          if (err?.code !== 11000) throw err;
-        }
+        const { _id, ...rest } = cfgDoc;
+        const res = await bookitDb
+          .collection('googleapiconfigs')
+          .updateOne(
+            { apiKey: cfgDoc.apiKey },
+            { $setOnInsert: { _id, ...rest } },
+            { upsert: true },
+          );
+        if (res.upsertedCount > 0) actionsExecuted.googleApiConfigsInserted += 1;
       }
 
       for (const subDoc of subsToCopy) {
         const { _id, ...rest } = subDoc;
-        const normEmail = String(rest.email || '').trim().toLowerCase();
+        const normEmail = normalizeEmail(rest.email);
         const filter = normEmail ? { email: normEmail } : { _id };
-        const res = await bookitDb.collection('newslettersubscribers').updateOne(
-          filter,
-          { $setOnInsert: { _id, ...rest } },
-          { upsert: true }
-        );
+        const res = await bookitDb
+          .collection('newslettersubscribers')
+          .updateOne(filter, { $setOnInsert: { _id, ...rest } }, { upsert: true });
         if (res.upsertedCount > 0) actionsExecuted.newsletterSubscribersInserted += 1;
       }
 
-      if (legacyBookingIndexPresentBefore) {
+      // Gated retirement of legacy `court_1_date_1_start_time_1` ONLY after live
+      // post-backfill verification of both slot ownership AND replacement index options.
+      if (retireLegacyBookingIndex && legacyBookingIndexPresentBefore) {
+        const [postClaims, postClaimStats, postBookingStats] = await Promise.all([
+          bookitDb
+            .collection('bookingslotclaims')
+            .find({}, { projection: { _id: 1, booking: 1, court: 1, date: 1, hour: 1 } })
+            .toArray(),
+          collectionStats(bookitDb, 'bookingslotclaims'),
+          collectionStats(bookitDb, 'bookings'),
+        ]);
+        const postAudit = auditSlotOwnership(activeBookings, postClaims);
+        const postSlotIdx = evaluateSlotOwnershipIndex(postClaimStats.indexes);
+        const postPaystackIdx = evaluatePaystackIndex(postBookingStats.indexes);
+        const verified =
+          postSlotIdx.valid &&
+          postPaystackIdx.valid &&
+          postAudit.missingSlotClaims.length === 0 &&
+          postAudit.ownershipMismatches.length === 0 &&
+          postAudit.orphanOrCancelledClaims.length === 0 &&
+          postAudit.activeBookingOverlaps.length === 0 &&
+          postAudit.malformedActiveBookings.length === 0;
+        actionsExecuted.postBackfillOwnershipVerified = verified;
+        if (!verified) {
+          throw new Error(
+            'Refusing to drop legacy court_1_date_1_start_time_1: post-backfill slot ownership or index verification failed.',
+          );
+        }
         await bookitDb.collection('bookings').dropIndex('court_1_date_1_start_time_1');
         actionsExecuted.legacyBookingIndexDropped = true;
       }
     }
 
     const [afterBookit, afterTest] = execute
-      ? await Promise.all([readStats(bookitDb), readStats(testDb)])
+      ? await Promise.all([readTrackedStats(bookitDb), readTrackedStats(testDb)])
       : [beforeBookit, beforeTest];
 
     const totalWrites = execute
       ? actionsExecuted.usersInserted +
+        actionsExecuted.emailCollisionsReconciled +
         actionsExecuted.googleApiConfigsInserted +
         actionsExecuted.newsletterSubscribersInserted +
         actionsExecuted.slotClaimsBackfilled +
@@ -242,7 +859,7 @@ export async function runAtlasConsolidation({
       : 0;
 
     const report = {
-      schemaVersion: 1,
+      schemaVersion: 2,
       observedAt: new Date().toISOString(),
       mode: execute ? 'execute' : 'dry-run',
       readOnly: !execute,
@@ -250,16 +867,34 @@ export async function runAtlasConsolidation({
       targetFingerprint,
       bookitDb: bookitDbName,
       testDb: testDbName,
+      blocked: blockers.length > 0,
+      blockers,
+      collectionImpactMap,
       plan: {
         missingUsersToCopyCount: usersToCopy.length,
-        collidingUsersPreservedInBookit: collidingUsersSkipped,
+        emailCollisions,
+        idCollisions,
+        referralCodeCollisions,
+        intraTestEmailDuplicates,
+        intraTestReferralCodeDuplicates,
+        unresolvedReferences,
         missingGoogleApiConfigsCount: configsToCopy.length,
+        googleApiConfigFingerprintsToCopy: configsToCopy.map((c) => fingerprint(c.apiKey)),
         missingNewsletterSubscribersCount: subsToCopy.length,
-        missingSlotClaimsToBackfillCount: missingSlotClaims.length,
+        missingSlotClaimsToBackfillCount: slotAuditBefore.missingSlotClaims.length,
+        slotOwnershipAudit: {
+          requiredSlotCount: slotAuditBefore.requiredSlotCount,
+          malformedActiveBookings: slotAuditBefore.malformedActiveBookings,
+          activeBookingOverlaps: slotAuditBefore.activeBookingOverlaps,
+          ownershipMismatches: slotAuditBefore.ownershipMismatches,
+          orphanOrCancelledClaims: slotAuditBefore.orphanOrCancelledClaims,
+        },
         courtCountInBookit: bookitCourts.length,
-        courtOwnersResolvedInBookitUsers: resolvedCourtOwnersBefore,
-        slotOwnershipIndexPresentBefore,
+        courtOwnersResolvedAfterReconciliation: resolvedCourtOwnersAfter,
+        slotOwnershipIndexCheckBefore: slotIndexCheckBefore,
+        paystackIndexCheckBefore,
         legacyBookingIndexPresentBefore,
+        legacyIndexRetirementRequested: Boolean(retireLegacyBookingIndex),
       },
       before: { bookit: beforeBookit, test: beforeTest },
       after: { bookit: afterBookit, test: afterTest },
@@ -273,6 +908,10 @@ export async function runAtlasConsolidation({
     }
 
     return report;
+  } catch (error) {
+    const safeErr = new Error(sanitizeErrorMessage(error));
+    if (error?.blockers) safeErr.blockers = error.blockers;
+    throw safeErr;
   } finally {
     await client?.close().catch(() => {});
   }
@@ -282,12 +921,14 @@ const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv
 if (isMain) {
   const args = process.argv.slice(2);
   const execute = args.includes('--execute');
+  const reconcileEmailCollisions = args.includes('--reconcile-email-collisions');
+  const retireLegacyBookingIndex = args.includes('--retire-legacy-index');
   const confirmArg = args.find((a) => a.startsWith('--confirm-target='));
   const confirmTarget = confirmArg ? confirmArg.split('=', 2)[1] : '';
   const outIdx = args.indexOf('--out');
   const outPath = outIdx >= 0 ? args[outIdx + 1] : null;
   const uriVar = ['MONGODB_URI', 'MONGODB_DIRECT_URI', 'MONGODB_URI_DIRECT', 'DATABASE_URL'].find(
-    (name) => process.env[name]
+    (name) => process.env[name],
   );
 
   if (!uriVar) {
@@ -295,12 +936,19 @@ if (isMain) {
     process.exit(2);
   }
 
-  runAtlasConsolidation({ uri: process.env[uriVar], execute, confirmTarget, outPath })
+  runAtlasConsolidation({
+    uri: process.env[uriVar],
+    execute,
+    confirmTarget,
+    reconcileEmailCollisions,
+    retireLegacyBookingIndex,
+    outPath,
+  })
     .then((report) => {
       console.log(JSON.stringify(report, null, 2));
     })
     .catch((err) => {
-      console.error(err.message);
+      console.error(sanitizeErrorMessage(err));
       process.exit(1);
     });
 }

@@ -57,7 +57,7 @@ export default function RoadmapPage() {
         <div className="flex flex-col items-center justify-center mb-10">
           <div className="relative w-32 h-32 mb-4 animate-bounce-slow">
             <img
-              src="/images/logo.png"
+              src="/images/brand/mark.png"
               alt="Bookit 5s Arena Logo"
               className="w-full h-full object-contain rounded-full"
               style={{ animation: "spin 8s linear infinite" }}

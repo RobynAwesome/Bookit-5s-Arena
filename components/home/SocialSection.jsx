@@ -98,11 +98,11 @@ export default function SocialSection() {
             <div className="px-6 pb-6 pt-4 flex flex-col gap-3 flex-1">
               <div className="flex items-center gap-4 -mt-10">
                 <Image
-                  src="/images/logo.png"
+                  src="/images/brand/mark.png"
                   alt="Fives Arena"
                   width={80}
                   height={80}
-                  className="h-20 w-20 rounded-full object-contain flex-shrink-0"
+                  className="h-20 w-20 rounded-full bg-gray-950/90 p-1 object-contain flex-shrink-0"
                 />
                 <div className="pt-8">
                   <p className="text-white font-black text-lg leading-none" style={{ fontFamily: 'Impact, Arial Black, sans-serif' }}>

@@ -1,7 +1,8 @@
 export const dynamic = 'force-dynamic';
 import { NextResponse } from 'next/server';
 import { getAuthSession } from '@/lib/getSession';
-import { requireRole } from '@/lib/roles';
+import { isSuperAdmin, requireRole } from '@/lib/roles';
+import { bookingAdminAccessError, bookingScopeForAdmin } from '@/lib/bookings/arenaAccess';
 import connectDB from '@/lib/mongodb';
 import Booking from '@/models/Booking';
 import Court from '@/models/Court';
@@ -11,9 +12,16 @@ export async function GET(request) {
   try {
     const session = await getAuthSession();
 
+    if (!session?.user?.id) {
+      return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
+    }
+
     if (!requireRole(session, 'admin')) {
       return NextResponse.json({ error: 'Admins only' }, { status: 403 });
     }
+
+    const accessError = await bookingAdminAccessError(session, 'view');
+    if (accessError) return accessError;
 
     await connectDB();
 
@@ -24,7 +32,9 @@ export async function GET(request) {
 
     const today = new Date().toISOString().split('T')[0];
 
-    const match = { status: { $ne: 'cancelled' } };
+    const scope = await bookingScopeForAdmin(session, 'view');
+    const courtScope = scope.court ? { _id: scope.court } : {};
+    const match = { ...scope, status: { $ne: 'cancelled' } };
     // Validate date formats to prevent injection
     if (from && /^\d{4}-\d{2}-\d{2}$/.test(from)) match.date = { ...match.date, $gte: from };
     if (to && /^\d{4}-\d{2}-\d{2}$/.test(to)) match.date = { ...match.date, $lte: to };
@@ -58,48 +68,43 @@ export async function GET(request) {
         { $match: match },
         { $group: { _id: null, total: { $sum: '$total_price' } } },
       ]),
-      Court.countDocuments(),
-      Booking.countDocuments({ date: { $gte: today }, status: { $ne: 'cancelled' } }),
+      Court.countDocuments(courtScope),
+      Booking.countDocuments({ ...scope, date: { $gte: today }, status: { $ne: 'cancelled' } }),
       Booking.aggregate([
         { $match: match },
         { $group: { _id: '$court', count: { $sum: 1 } } },
         { $sort: { count: -1 } },
         { $limit: 1 },
-        { $lookup: { from: 'courts', localField: '_id', foreignField: '_id', as: 'court' } },
-        { $unwind: '$court' },
-        { $project: { name: '$court.name', count: 1 } },
       ]),
       Booking.aggregate([
         { $match: match },
         { $group: { _id: '$court', bookings: { $sum: 1 }, revenue: { $sum: '$total_price' } } },
         { $sort: { bookings: -1 } },
-        { $lookup: { from: 'courts', localField: '_id', foreignField: '_id', as: 'court' } },
-        { $unwind: '$court' },
-        { $project: { name: '$court.name', bookings: 1, revenue: 1 } },
       ]),
-      // Status breakdown (all bookings, no filter)
+      // Status breakdown (all bookings in scope, no date filter)
       Booking.aggregate([
+        { $match: scope },
         { $group: { _id: '$status', count: { $sum: 1 } } },
       ]),
-      // Recent 5 bookings
-      Booking.find({})
+      // Recent 5 bookings in scope
+      Booking.find(scope)
         .sort({ createdAt: -1 })
         .limit(5)
         .populate('court', 'name')
         .populate('user', 'name email'),
-      // Total registered users
-      User.countDocuments(),
+      // Total registered users (Super Admin only)
+      isSuperAdmin(session.user.email) ? User.countDocuments() : null,
       // Revenue per day for last 7 days
       Booking.aggregate([
-        { $match: { date: { $gte: last7[0] }, status: { $ne: 'cancelled' } } },
+        { $match: { ...scope, date: { $gte: last7[0] }, status: { $ne: 'cancelled' } } },
         { $group: { _id: '$date', revenue: { $sum: '$total_price' }, bookings: { $sum: 1 } } },
         { $sort: { _id: 1 } },
       ]),
       // Cancelled count
-      Booking.countDocuments({ status: 'cancelled' }),
+      Booking.countDocuments({ ...scope, status: 'cancelled' }),
       // Hour breakdown (peak hours)
       Booking.aggregate([
-        { $match: { status: { $ne: 'cancelled' } } },
+        { $match: { ...scope, status: { $ne: 'cancelled' } } },
         { $project: { hour: { $substr: ['$start_time', 0, 2] } } },
         { $group: { _id: '$hour', count: { $sum: 1 } } },
         { $sort: { count: -1 } },
@@ -123,16 +128,21 @@ export async function GET(request) {
       refundedCount,
       paidRevenueResult
     ] = await Promise.all([
-      Booking.countDocuments({ paymentStatus: 'paid' }),
-      Booking.countDocuments({ status: 'confirmed', paymentStatus: { $ne: 'paid' } }),
-      Booking.countDocuments({ paymentStatus: 'refunded' }),
+      Booking.countDocuments({ ...scope, paymentStatus: 'paid' }),
+      Booking.countDocuments({ ...scope, status: 'confirmed', paymentStatus: { $ne: 'paid' } }),
+      Booking.countDocuments({ ...scope, paymentStatus: 'refunded' }),
       Booking.aggregate([
-        { $match: { paymentStatus: 'paid' } },
+        { $match: { ...scope, paymentStatus: 'paid' } },
         { $group: { _id: null, total: { $sum: '$total_price' } } }
       ])
     ]);
 
     const paidRevenue = paidRevenueResult[0]?.total ?? 0;
+    const courtRows = await Court.find({ _id: { $in: courtBreakdown.map((row) => row._id) } })
+      .select('name')
+      .lean();
+    const courtNames = new Map(courtRows.map((court) => [String(court._id), court.name]));
+    const withCourtName = (row) => ({ ...row, name: courtNames.get(String(row._id)) || 'Unknown' });
 
     // Format status breakdown as object
     const statusCounts = { confirmed: 0, pending: 0, cancelled: 0 };
@@ -159,8 +169,8 @@ export async function GET(request) {
       totalRevenue,
       totalCourts: courts,
       upcomingBookings,
-      mostBookedCourt: mostBooked[0] ?? null,
-      courtBreakdown,
+      mostBookedCourt: mostBooked[0] ? withCourtName(mostBooked[0]) : null,
+      courtBreakdown: courtBreakdown.map(withCourtName),
       avgBookingValue,
       totalUsers,
       revenueTrend,

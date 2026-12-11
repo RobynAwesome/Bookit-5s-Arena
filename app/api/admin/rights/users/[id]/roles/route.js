@@ -12,7 +12,7 @@ export async function PATCH(request, { params }) {
       return NextResponse.json({ error: 'Super admin access required.' }, { status: 403 });
     }
 
-    const { id } = params;
+    const { id } = await params;
     const { roles } = await request.json();
 
     if (!Array.isArray(roles) || roles.length === 0) {

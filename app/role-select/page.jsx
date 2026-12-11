@@ -27,6 +27,15 @@ const ROLE_CONFIG = {
     border: "rgba(59,130,246,0.3)",
     redirect: ROLE_REDIRECTS.manager,
   },
+  security_guard: {
+    label: "Security",
+    description: "Venue check-in — verify player arrivals and manage gate bookings.",
+    icon: FaUserShield,
+    color: "#a78bfa",
+    bg: "rgba(167,139,250,0.08)",
+    border: "rgba(167,139,250,0.3)",
+    redirect: ROLE_REDIRECTS.security_guard,
+  },
   user: {
     label: "Player",
     description: "Book courts, view your bookings, track rewards, and follow live fixtures.",

@@ -26,7 +26,9 @@
     "test:bdd:fixtures": "start-server-and-test dev:bdd http://localhost:3002 test:bdd:fixtures:run",
     "test:bdd:fixtures:smoke:run": "cross-env BDD_TAGS=\"@critical and not @target and not @release-gate and not @provider-failure\" node --import tsx ./node_modules/@cucumber/cucumber/bin/cucumber.js --config tests/bdd/cucumber.mjs",
     "test:bdd:fixtures:smoke": "start-server-and-test dev:bdd http://localhost:3002 test:bdd:fixtures:smoke:run",
-    "test": "jest"
+    "test": "jest",
+    "test:native": "node --import tsx --test tests/unit/booking-dates.test.mjs tests/unit/court-input.test.mjs tests/unit/court-image-and-roles.test.mjs tests/unit/mongodb-options.test.mjs tests/unit/native-booking-security.test.mjs tests/unit/native-court-communications.test.mjs tests/unit/atlas-consolidation-migration.test.mjs tests/unit/auth-session-continuity.test.mjs",
+    "test:booking:sandbox": "node --import tsx scripts/validate-booking-communications-sandbox.mjs"
   },
   "dependencies": {
     "@react-three/drei": "^10.7.7",
@@ -72,10 +74,12 @@
     "eslint": "^9.4.0",
     "eslint-config-next": "16.2.1",
     "jest": "^29.7.0",
+    "mongodb-memory-server-core": "^12.0.0",
     "start-server-and-test": "^2.0.11",
     "tailwindcss": "^4.2.2",
     "tsx": "^4.22.4",
-    "typescript": "^5.4.5"
+    "typescript": "^5.4.5",
+    "zod": "^4.6.7"
   },
   "overrides": {
     "uuid": "^11.1.1",

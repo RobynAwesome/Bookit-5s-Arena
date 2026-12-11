@@ -66,79 +66,91 @@ const EditBookingPage = () => {
     router.push(`/bookings/${id}`);
   };
 
-  if (loading) return <div className="text-center py-10 text-gray-500">Loading...</div>;
+  if (loading) return <div className="min-h-screen bg-gray-950 text-center py-16 text-gray-400">Loading...</div>;
 
   const courtName = booking?.court?.name ?? 'Court';
+  const inputClass =
+    'bg-gray-800 border border-gray-700 text-white rounded-xl px-3 py-2.5 text-sm focus:ring-2 focus:ring-green-500 focus:border-transparent outline-none w-full';
 
   return (
-    <div className="max-w-2xl mx-auto px-4 py-6">
-      <Link href={`/bookings/${id}`} className="inline-flex items-center gap-1 text-sm text-gray-500 hover:text-gray-700 mb-6">
-        <FaArrowLeft className="text-xs" /> Back to Booking
-      </Link>
+    <div className="min-h-screen bg-gray-950 px-4 py-10 text-white">
+      <div className="max-w-2xl mx-auto">
+        <Link href={`/bookings/${id}`} className="inline-flex items-center gap-1 text-sm text-gray-400 hover:text-green-400 mb-6 transition-colors">
+          <FaArrowLeft className="text-xs" /> Back to Booking
+        </Link>
 
-      <h1 className="text-2xl font-bold text-gray-900 mb-1">Edit Booking</h1>
-      <p className="text-sm text-gray-500 mb-6">{courtName}</p>
-      <hr className="mb-6" />
+        <h1 className="text-3xl font-black uppercase tracking-widest text-white mb-1" style={{ fontFamily: 'Impact, Arial Black, sans-serif' }}>
+          Edit Booking
+        </h1>
+        <p className="text-sm text-gray-400 mb-6">{courtName}</p>
+        <hr className="border-gray-800 mb-6" />
 
-      <form onSubmit={handleSubmit} className="bg-white shadow rounded-lg p-6 space-y-5">
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-          <div className="flex flex-col gap-1">
-            <label className="text-sm font-medium text-gray-700">Date</label>
-            <input
-              type="date"
-              value={date}
-              onChange={(e) => setDate(e.target.value)}
-              required
-              className="border rounded-md px-3 py-2 text-sm text-gray-700"
-            />
+        <form onSubmit={handleSubmit} className="bg-gray-900 border border-gray-800 shadow-2xl rounded-2xl p-6 space-y-5">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="flex flex-col gap-1.5">
+              <label className="text-xs font-bold uppercase tracking-widest text-gray-400">Date</label>
+              <input
+                type="date"
+                value={date}
+                onChange={(e) => setDate(e.target.value)}
+                onClick={(e) => { try { e.currentTarget.showPicker?.(); } catch {} }}
+                style={{ colorScheme: 'dark' }}
+                required
+                className={`${inputClass} cursor-pointer`}
+              />
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <label className="text-xs font-bold uppercase tracking-widest text-gray-400">Start Time</label>
+              <select
+                value={startTime}
+                onChange={(e) => setStartTime(e.target.value)}
+                required
+                className={inputClass}
+              >
+                <option value="">Select an hourly slot</option>
+                {slotOptions.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <label className="text-xs font-bold uppercase tracking-widest text-gray-400">Duration</label>
+              <select
+                value={duration}
+                onChange={(e) => handleDurationChange(e.target.value)}
+                className={inputClass}
+              >
+                {[1, 2, 3].map((h) => (
+                  <option key={h} value={h}>{h} hour{h > 1 ? 's' : ''}</option>
+                ))}
+              </select>
+            </div>
           </div>
-          <div className="flex flex-col gap-1">
-            <label className="text-sm font-medium text-gray-700">Start Time</label>
-            <select
-              value={startTime}
-              onChange={(e) => setStartTime(e.target.value)}
-              required
-              className="border rounded-md px-3 py-2 text-sm text-gray-700"
-            >
-              <option value="">Select an hourly slot</option>
-              {slotOptions.map((option) => (
-                <option key={option.value} value={option.value}>
-                  {option.label}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="flex flex-col gap-1">
-            <label className="text-sm font-medium text-gray-700">Duration</label>
-            <select
-              value={duration}
-              onChange={(e) => handleDurationChange(e.target.value)}
-              className="border rounded-md px-3 py-2 text-sm text-gray-700"
-            >
-              {[1, 2, 3].map((h) => (
-                <option key={h} value={h}>{h} hour{h > 1 ? 's' : ''}</option>
-              ))}
-            </select>
-          </div>
-        </div>
 
-        {startTime && <p className="text-xs text-gray-500">Selected slot: <span className="font-semibold text-gray-700">{formatBookingTimeLabel(startTime)}</span></p>}
+          {startTime && (
+            <p className="text-xs text-gray-400">
+              Selected slot: <span className="font-semibold text-green-400">{formatBookingTimeLabel(startTime)}</span>
+            </p>
+          )}
 
-        {error && <p className="text-sm text-red-500">{error}</p>}
+          {error && <p role="alert" className="text-sm text-red-400">{error}</p>}
 
-        <p className="text-xs text-gray-400">
-          Note: Bookings cannot be edited within 8 hours of the scheduled start time.
-          Operating hours are 10:00 AM – 10:00 PM and bookings start on the hour.
-        </p>
+          <p className="text-xs text-gray-400">
+            Note: Bookings cannot be edited within 8 hours of the scheduled start time.
+            Operating hours are 10:00 AM – 10:00 PM and bookings start on the hour.
+          </p>
 
-        <button
-          type="submit"
-          disabled={saving}
-          className="w-full bg-black text-white py-2.5 rounded-md text-sm font-medium hover:bg-gray-700 disabled:opacity-50"
-        >
-          {saving ? 'Saving...' : 'Save Changes'}
-        </button>
-      </form>
+          <button
+            type="submit"
+            disabled={saving}
+            className="w-full bg-green-600 text-white py-3 rounded-xl text-sm font-black uppercase tracking-widest hover:bg-green-500 disabled:opacity-50 transition"
+          >
+            {saving ? 'Saving...' : 'Save Changes'}
+          </button>
+        </form>
+      </div>
     </div>
   );
 };

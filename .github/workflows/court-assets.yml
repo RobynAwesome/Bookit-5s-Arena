@@ -15,6 +15,9 @@ on:
       - "scripts/validate-court-assets.mjs"
       - ".github/workflows/court-assets.yml"
 
+permissions:
+  contents: read
+
 jobs:
   validate-court-assets:
     runs-on: ubuntu-latest
@@ -22,5 +25,5 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "24.22.2"
       - run: npm run validate:court-assets

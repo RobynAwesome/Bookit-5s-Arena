@@ -12,6 +12,7 @@ import {
   FaTrophy,
   FaSignOutAlt,
 } from "react-icons/fa";
+import RoleSwitcher from "@/components/RoleSwitcher";
 
 const NAV_TABS = [
   { label: "HQ",         href: "/manager/dashboard", icon: FaHome },
@@ -105,6 +106,14 @@ export default function ManagerNavbar({ session, connected }) {
 
         {/* ── RIGHT: Live dot · User · Exit ── */}
         <div className="flex items-center gap-2 shrink-0 md:gap-3">
+          <Link
+            href="/"
+            prefetch={false}
+            className="hidden sm:inline-flex min-h-[44px] items-center rounded-xl border border-gray-800 bg-gray-900/70 px-3 py-2 text-xs font-black uppercase tracking-widest text-gray-300 transition hover:border-gray-700 hover:text-white"
+          >
+            Home
+          </Link>
+          <RoleSwitcher />
           {/* SSE live indicator */}
           <div className="hidden sm:flex items-center gap-1.5">
             <div

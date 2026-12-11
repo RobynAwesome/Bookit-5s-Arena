@@ -1,6 +1,7 @@
 export const dynamic = 'force-dynamic';
 import { NextResponse } from 'next/server';
 import { getAuthSession } from '@/lib/getSession';
+import { isCourtBookingRestricted, COURT_BOOKING_ROLE_MESSAGE } from '@/lib/roles';
 import connectDB from '@/lib/mongodb';
 import Booking from '@/models/Booking';
 import '@/models/Court';
@@ -16,6 +17,9 @@ export async function POST(request, { params }) {
     if (!session) {
       return NextResponse.json({ error: 'You must be logged in' }, { status: 401 });
     }
+    if (isCourtBookingRestricted(session.user)) {
+      return NextResponse.json({ error: COURT_BOOKING_ROLE_MESSAGE }, { status: 403 });
+    }
 
     await connectDB();
     const booking = await Booking.findById(id).populate('court');
@@ -24,8 +28,11 @@ export async function POST(request, { params }) {
       return NextResponse.json({ error: 'Booking not found' }, { status: 404 });
     }
 
-    if (booking.user.toString() !== session.user.id) {
+    if (!booking.user || booking.user.toString() !== session.user.id) {
       return NextResponse.json({ error: 'Not authorised' }, { status: 403 });
+    }
+    if (!booking.court) {
+      return NextResponse.json({ error: 'Court not found' }, { status: 404 });
     }
 
     let emailSent = false;

@@ -9,6 +9,7 @@ import { FaUserShield, FaUsers, FaFutbol, FaChevronDown, FaCheck } from "react-i
 const ROLE_CONFIG = {
   admin: { label: "Admin", icon: FaUserShield, color: "#f97316", redirect: "/admin/dashboard" },
   manager: { label: "Manager", icon: FaUsers, color: "#3b82f6", redirect: "/manager/dashboard" },
+  security_guard: { label: "Security", icon: FaUserShield, color: "#a78bfa", redirect: "/admin/bookings" },
   user: { label: "Player", icon: FaFutbol, color: "#22c55e", redirect: "/" },
 };
 

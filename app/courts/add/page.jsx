@@ -1,16 +1,29 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { useSession } from 'next-auth/react';
 import { useRouter } from 'next/navigation';
+import Link from 'next/link';
 import { FaFutbol } from 'react-icons/fa';
 import { motion } from 'framer-motion';
 import InfoTooltip from '@/components/InfoTooltip';
+import { isSuperAdmin } from '@/lib/roles';
 
 const AddCourtPage = () => {
+  const { data: session, status } = useSession();
   const router = useRouter();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState(false);
+
+  const canManageCourts =
+    session?.user?.activeRole === 'admin' || isSuperAdmin(session?.user?.email);
+
+  useEffect(() => {
+    if (status === 'unauthenticated') {
+      router.replace('/login?callbackUrl=/courts/add');
+    }
+  }, [status, router]);
 
   const [form, setForm] = useState({
     name: '',
@@ -21,6 +34,9 @@ const AddCourtPage = () => {
     availability: '',
     price_per_hour: '',
     image: '',
+    businessName: '',
+    venueName: '',
+    contactEmail: '',
   });
 
   const handleChange = (e) => {
@@ -69,6 +85,29 @@ const AddCourtPage = () => {
     'bg-gray-800 border border-gray-700 text-white rounded-xl px-4 py-3 focus:ring-2 focus:ring-green-500 focus:border-transparent outline-none w-full placeholder-gray-500';
   const labelClass = 'block text-gray-300 uppercase tracking-widest text-xs mb-2 font-semibold';
 
+  if (status === 'loading') {
+    return <div className="min-h-screen bg-gray-950 flex items-center justify-center text-gray-400">Loading...</div>;
+  }
+
+  if (status === 'authenticated' && !canManageCourts) {
+    return (
+      <div className="min-h-screen bg-gray-950 flex items-center justify-center px-4">
+        <div className="bg-gray-900 border border-gray-800 rounded-2xl p-8 max-w-md w-full text-center space-y-4">
+          <h1 className="text-xl font-black uppercase tracking-widest text-white">Company / Admin Role Required</h1>
+          <p className="text-sm text-gray-400">
+            Switch to your Admin role to add courts for your company.
+          </p>
+          <Link
+            href="/role-select?next=/courts/add"
+            className="inline-flex items-center justify-center px-5 py-2.5 rounded-xl text-xs font-black uppercase tracking-widest text-white bg-green-600 hover:bg-green-500 transition"
+          >
+            Switch Role
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
   if (success) {
     return (
       <div className="min-h-screen bg-gray-950 flex items-center justify-center px-4">
@@ -80,7 +119,19 @@ const AddCourtPage = () => {
             <button
               onClick={() => {
                 setSuccess(false);
-                setForm({ name: '', description: '', address: '', capacity: 10, amenities: '', availability: '', price_per_hour: '', image: '' });
+                setForm({
+                  name: '',
+                  description: '',
+                  address: '',
+                  capacity: 10,
+                  amenities: '',
+                  availability: '',
+                  price_per_hour: '',
+                  image: '',
+                  businessName: '',
+                  venueName: '',
+                  contactEmail: '',
+                });
               }}
               className="px-5 py-2.5 bg-gray-800 text-white rounded-xl text-sm font-semibold hover:bg-gray-700 transition"
             >
@@ -267,6 +318,42 @@ const AddCourtPage = () => {
                 <p className="mt-2 text-xs text-gray-500">
                   Place the image file in <code className="text-gray-400">/public/images/courts/</code> before adding.
                 </p>
+              </div>
+
+              <div>
+                <label className={labelClass}>Business Name</label>
+                <input
+                  type="text"
+                  name="businessName"
+                  value={form.businessName}
+                  onChange={handleChange}
+                  placeholder="e.g. Hellenic FC"
+                  className={inputClass}
+                />
+              </div>
+
+              <div>
+                <label className={labelClass}>Venue Name</label>
+                <input
+                  type="text"
+                  name="venueName"
+                  value={form.venueName}
+                  onChange={handleChange}
+                  placeholder="e.g. Milnerton North Venue"
+                  className={inputClass}
+                />
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className={labelClass}>Venue Booking Inbox Email</label>
+                <input
+                  type="email"
+                  name="contactEmail"
+                  value={form.contactEmail}
+                  onChange={handleChange}
+                  placeholder="bookings@yourvenue.example"
+                  className={inputClass}
+                />
               </div>
             </div>
 

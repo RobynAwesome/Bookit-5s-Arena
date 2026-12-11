@@ -69,6 +69,6 @@ jobs:
         if: always()
         run: npx playwright test --config=playwright.organism.config.ts --grep "reduced-motion users receive the static organism lane instead of forced Three.js motion" --reporter=line
 
-      - name: Mobile World Cup archive proof
+      - name: Mobile competition copy proof
         if: always()
-        run: npx playwright test --config=playwright.organism.config.ts --grep "World Cup 2026 is an archive on mobile, never a registration funnel" --reporter=line
+        run: npx playwright test --config=playwright.organism.config.ts --grep "competition copy gives mobile visitors clear team and court options" --reporter=line

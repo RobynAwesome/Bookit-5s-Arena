@@ -1,9 +1,11 @@
 'use client';
 import { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
+import Link from 'next/link';
 import { FaInfoCircle, FaCalendarAlt, FaStar, FaClock, FaMapMarkerAlt, FaFutbol } from 'react-icons/fa';
 import InfoTooltip from '@/components/InfoTooltip';
 import { normalizeAvailabilityLabel } from '@/lib/bookingSlots';
+import { courtImageUrl } from '@/lib/courtImage';
 
 const infoCardVariants = {
   hidden: { opacity: 0, y: 20 },
@@ -28,7 +30,7 @@ export default function CourtDetailClient({ court }) {
         <div
           className="court-card-bg w-full"
           style={{
-            backgroundImage: `url(/images/courts/${court.image})`,
+            backgroundImage: `url(${courtImageUrl(court.image) || '/images/courts/court-1.jpg'})`,
             backgroundSize: 'cover',
             backgroundPosition: 'center 42%',
             height: 'clamp(280px, 38vw, 360px)',
@@ -191,20 +193,14 @@ export default function CourtDetailClient({ court }) {
             exit={{ opacity: 0, y: -12 }}
             transition={{ duration: 0.35, ease: [0.22, 1, 0.36, 1] }}
           >
-            <div className="mx-6 mb-6 rounded-2xl border border-gray-700 bg-gray-800/70 p-6">
-              <h2 className="text-xl font-black uppercase text-white">Check live court times</h2>
-              <p className="mt-3 text-sm leading-6 text-gray-300">
-                Choose the matching court in the current online booking calendar. Its available
-                dates, times, price and booking terms are shown there before you confirm.
-              </p>
-              <a
-                href="https://fivesarena.setmore.com/"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="mt-5 inline-flex min-h-12 items-center justify-center rounded-xl bg-green-600 px-6 py-3 text-xs font-black uppercase tracking-widest text-white transition hover:bg-green-500"
-              >
-                Open court calendar
-              </a>
+            <div className="mx-6 mb-6 flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-gray-700 bg-gray-800/70 p-5">
+              <div>
+                <h2 className="text-lg font-black uppercase text-white">Book this pitch</h2>
+                <p className="mt-1 text-sm text-gray-400">Live times · secure booking · R{court.price_per_hour}/hour</p>
+              </div>
+              <Link href={`/book?courtId=${court._id}`} className="inline-flex min-h-12 items-center justify-center rounded-xl bg-yellow-300 px-6 text-xs font-black uppercase tracking-widest text-gray-950 transition hover:bg-yellow-200">
+                Choose a time <span aria-hidden="true" className="ml-2">→</span>
+              </Link>
             </div>
           </motion.div>
         )}

@@ -2,6 +2,7 @@ import type { NextConfig } from "next";
 import { withBotId } from "botid/next/config";
 
 const nextConfig: NextConfig = {
+  distDir: process.env.BOOKIT_SANDBOX === 'true' ? '.next-bookit-sandbox' : '.next',
   compress: true,
   // Type errors are gated explicitly in CI before the production build.
   typescript: { ignoreBuildErrors: true },
@@ -12,8 +13,12 @@ const nextConfig: NextConfig = {
       "",
   },
   serverExternalPackages: ["bcryptjs", "mongoose", "mongodb"],
+  webpack(config, { dev }) {
+    if (dev && process.env.BOOKIT_SANDBOX === "true") config.cache = false;
+    return config;
+  },
 
-  allowedDevOrigins: ["192.168.101.106", "*.local", "localhost"],
+  allowedDevOrigins: ["192.168.101.106", "*.local", "localhost", "127.0.0.1"],
 
   images: {
     formats: ["image/avif", "image/webp"],

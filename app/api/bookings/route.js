@@ -1,23 +1,28 @@
 export const dynamic = 'force-dynamic';
 import { NextResponse } from 'next/server';
 import { getAuthSession } from '@/lib/getSession';
+import { isCourtBookingRestricted, COURT_BOOKING_ROLE_MESSAGE } from '@/lib/roles';
 import connectDB from '@/lib/mongodb';
 import Booking from '@/models/Booking';
 import Court from '@/models/Court';
-import { sendBookingConfirmation } from '@/lib/sendBookingConfirmation';
-import { sendResendConfirmation, isResendBookingConfirmationConfigured } from '@/lib/messaging/bookingResendConfirmation';
-import { sendBookingWATip } from '@/lib/integrations/whatsapp';
 import { rateLimit } from '@/lib/rateLimit';
 import { verifyBotRequest } from '@/lib/security/botid';
 import { isAllowedBookingStartTime } from '@/lib/bookingSlots';
+import { bookingResponse } from '@/lib/bookings/bookingResponse';
+import { isValidBookingDateValue, isPastBookingDate, isElapsedStartTimeForDate } from '@/lib/bookingDates';
+import { notifySavedBooking } from '@/lib/bookings/dispatchBookingCommunications';
+import { createReservationWithClaims, readIdempotencyKey, reservationReplayIdentity, findReservationReplay, reservationError } from '@/lib/bookings/reservationOwnership';
 
 // GET /api/bookings — get all bookings for the logged-in user
 export async function GET() {
   try {
     const session = await getAuthSession();
 
-    if (!session) {
+    if (!session?.user?.id) {
       return NextResponse.json({ error: 'You must be logged in' }, { status: 401 });
+    }
+    if (isCourtBookingRestricted(session.user)) {
+      return NextResponse.json({ error: COURT_BOOKING_ROLE_MESSAGE }, { status: 403 });
     }
 
     await connectDB();
@@ -51,8 +56,11 @@ export async function POST(request) {
 
     const session = await getAuthSession();
 
-    if (!session) {
+    if (!session?.user?.id) {
       return NextResponse.json({ error: 'You must be logged in to book a court' }, { status: 401 });
+    }
+    if (isCourtBookingRestricted(session.user)) {
+      return NextResponse.json({ error: COURT_BOOKING_ROLE_MESSAGE }, { status: 403 });
     }
 
     const { courtId, date, start_time, duration, payAtVenue } = await request.json();
@@ -70,14 +78,11 @@ export async function POST(request) {
     }
 
     // Validate date format (YYYY-MM-DD)
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || isNaN(new Date(date).getTime())) {
+    if (!isValidBookingDateValue(date)) {
       return NextResponse.json({ error: 'Invalid date format' }, { status: 400 });
     }
 
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const bookingDate = new Date(date);
-    if (bookingDate < today) {
+    if (isPastBookingDate(date)) {
       return NextResponse.json({ error: 'Bookings cannot be in the past.' }, { status: 400 });
     }
 
@@ -88,11 +93,18 @@ export async function POST(request) {
 
     await connectDB();
 
-    // Check the court exists
+    // Check the court exists and is active
     const court = await Court.findById(courtId);
     if (!court) {
       return NextResponse.json({ error: 'Court not found' }, { status: 404 });
     }
+    if (court.active === false) {
+      return NextResponse.json({ error: 'This court is unavailable for online booking.' }, { status: 409 });
+    }
+    const { idempotencyKey, idempotencyFingerprint } = reservationReplayIdentity(
+      readIdempotencyKey(request), 'user:' + session.user.id, [courtId, date, start_time, duration, Boolean(payAtVenue)]);
+    const existing = await findReservationReplay(idempotencyKey, idempotencyFingerprint);
+    if (existing) return NextResponse.json(bookingResponse(existing, { replay: true }), { status: 200 });
 
     // Validate time window
     const toMinutes = (t) => {
@@ -112,6 +124,7 @@ export async function POST(request) {
 
     const newStart = toMinutes(start_time);
     const newEnd = newStart + duration * 60;
+    if (isElapsedStartTimeForDate(date, newStart)) return NextResponse.json({ error: 'This start time has passed.' }, { status: 400 });
 
     if (newStart < OPEN_MINUTES || newEnd > CLOSE_MINUTES) {
       return NextResponse.json(
@@ -120,92 +133,26 @@ export async function POST(request) {
       );
     }
 
-    // Check for overlapping bookings on the same court and date
-    const sameDayBookings = await Booking.find({
-      court: courtId,
-      date,
-      status: { $ne: 'cancelled' },
-    }).select('start_time duration');
-
-    const hasOverlap = sameDayBookings.some((b) => {
-      const existStart = toMinutes(b.start_time);
-      const existEnd = existStart + b.duration * 60;
-      return newStart < existEnd && newEnd > existStart;
-    });
-
-    if (hasOverlap) {
-      return NextResponse.json(
-        { error: 'This court is already booked during that time. Please choose a different slot.' },
-        { status: 409 }
-      );
-    }
-
     const total_price = court.price_per_hour * duration;
 
-    const booking = await Booking.create({
-      court: courtId,
-      user: session.user.id,
-      date,
-      start_time,
-      duration,
-      total_price,
-      status: 'pending',
-      paymentStatus: payAtVenue ? 'reserved' : 'unpaid',
+    const { booking, replayed } = await createReservationWithClaims({
+      court, date, start_time, duration, idempotencyKey, idempotencyFingerprint,
+      bookingFields: { user: session.user.id, total_price, status: 'pending', paymentStatus: payAtVenue ? 'reserved' : 'unpaid' },
     });
 
-    // Send confirmation email (non-blocking)
-    try {
-      let emailSent = false;
-      if (isResendBookingConfirmationConfigured()) {
-        const resendResponse = await sendResendConfirmation({
-          id: booking._id.toString(),
-          date,
-          time: start_time,
-          court: court.name,
-          amount: total_price,
-          type: 'confirmation'
-        }, session.user.email);
-        
-        if (resendResponse.success) {
-          emailSent = true;
-        } else {
-          console.warn('Resend confirmation failed, falling back to Nodemailer:', resendResponse.error);
-        }
-      }
+    if (replayed) return NextResponse.json(bookingResponse(booking, { replay: true }), { status: 200 });
 
-      if (!emailSent) {
-        await sendBookingConfirmation({
-          to: session.user.email,
-          name: session.user.name,
-          courtName: court.name,
-          date,
-          start_time,
-          duration,
-          total_price,
-        });
-      }
-    } catch (emailError) {
-      console.error('Failed to send confirmation email:', emailError);
-    }
-
-    // Phase 4: Send WhatsApp Notification (Non-blocking)
-    if (session.user.phone) {
-        try {
-            await sendBookingWATip({
-              to: session.user.phone,
-              name: session.user.name,
-              courtName: court.name,
-              date,
-              time: start_time
-            });
-        } catch (waError) {
-            console.error('Failed to send WhatsApp notification:', waError);
-        }
-    }
-
-    return NextResponse.json(booking, { status: 201 });
+    const communicationReceipts = await notifySavedBooking({ booking, court,
+      customerName: session.user.name, customerEmail: session.user.email,
+      customerPhone: session.user.phone });
+    return NextResponse.json({ ...bookingResponse(booking), communicationReceipts }, { status: 201 });
   } catch (error) {
+    const handled = reservationError(error);
+    if (handled) return NextResponse.json({ error: handled.error }, { status: handled.status });
     console.error('POST /api/bookings error:', error);
+    if (error?.code === 'BOOKING_SLOT_TAKEN') {
+      return NextResponse.json({ error: 'This court is already booked during that time. Please choose a different slot.' }, { status: 409 });
+    }
     return NextResponse.json({ error: 'Failed to create booking' }, { status: 500 });
   }
 }

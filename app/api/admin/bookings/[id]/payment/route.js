@@ -1,14 +1,18 @@
 export const dynamic = 'force-dynamic';
 import { getAuthSession } from '@/lib/getSession';
-import { requireRole } from '@/lib/roles';
 import dbConnect from '@/lib/mongodb';
 import Booking from '@/models/Booking';
+import { updateReservation, reservationError } from '@/lib/bookings/reservationOwnership';
+import { bookingResponse } from '@/lib/bookings/bookingResponse';
+import '@/models/Court';
+import { bookingAdminAccessError, bookingScopeForAdmin } from '@/lib/bookings/arenaAccess';
+import { notifySavedBooking } from '@/lib/bookings/dispatchBookingCommunications';
 
 export async function PATCH(request, { params }) {
+  try {
   const session = await getAuthSession();
-  if (!requireRole(session, 'admin')) {
-    return Response.json({ error: 'Unauthorized' }, { status: 401 });
-  }
+  const accessError = await bookingAdminAccessError(session, 'payment');
+  if (accessError) return accessError;
   await dbConnect();
   const { paymentStatus } = await request.json();
 
@@ -25,11 +29,20 @@ export async function PATCH(request, { params }) {
     return Response.json({ error: 'Invalid booking ID' }, { status: 400 });
   }
 
-  const booking = await Booking.findByIdAndUpdate(
-    id,
-    { paymentStatus },
-    { new: true }
-  );
+  const scope = await bookingScopeForAdmin(session, 'payment');
+  let booking = await Booking.findOne({ _id: id, ...scope }).populate('court');
   if (!booking) return Response.json({ error: 'Not found' }, { status: 404 });
-  return Response.json({ success: true, booking });
+  const result = await updateReservation({ booking, changes: { paymentStatus } });
+  booking = result.booking;
+  const changed = result.changed;
+  const communicationReceipts = changed ? await notifySavedBooking({
+    booking, court: booking.court, customerName: booking.guestName || 'Bookit player',
+    customerEmail: booking.guestEmail, customerPhone: booking.guestPhone, purpose: 'payment_receipt',
+  }) : [];
+  return Response.json({ success: true, booking: bookingResponse(booking), communicationReceipts });
+  } catch (error) {
+    const handled = reservationError(error);
+    if (handled) return Response.json({ error: handled.error }, { status: handled.status });
+    return Response.json({ error: 'Failed to update payment status' }, { status: 500 });
+  }
 }

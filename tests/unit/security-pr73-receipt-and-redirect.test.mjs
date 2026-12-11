@@ -219,5 +219,19 @@ test("role-select redirect guard rejects missing, external, and ambiguous destin
       ["/admin/dashboard"],
       `Manual redirect should fall back on candidate=${JSON.stringify(candidate)}`,
     );
+
+    const guardCalls = [];
+    await navigateForManualRole({
+      role: "security_guard",
+      update: async () => {},
+      nextCandidate: candidate,
+      appOrigin,
+      router: { replace: (dest) => guardCalls.push(dest) },
+    });
+    assert.deepEqual(
+      guardCalls,
+      ["/admin/bookings"],
+      `Security guard redirect should fall back to /admin/bookings on candidate=${JSON.stringify(candidate)}`,
+    );
   }
 });

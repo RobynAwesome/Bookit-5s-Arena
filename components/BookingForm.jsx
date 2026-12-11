@@ -414,7 +414,17 @@ const BookingForm = ({ courtId, courtName, pricePerHour }) => {
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <div>
             <label htmlFor="date" className={labelClass}><FaCalendarAlt className="inline mr-1.5 mb-0.5" />Date</label>
-            <input type="date" id="date" value={date} onChange={(e) => setDate(e.target.value)} min={new Date().toISOString().split('T')[0]} className={inputClass} required />
+            <input
+              type="date"
+              id="date"
+              value={date}
+              onChange={(e) => setDate(e.target.value)}
+              onClick={(e) => { try { e.currentTarget.showPicker?.(); } catch {} }}
+              min={new Date().toISOString().split('T')[0]}
+              style={{ colorScheme: 'dark' }}
+              className={`${inputClass} cursor-pointer`}
+              required
+            />
           </div>
           <div>
             <label htmlFor="start_time" className={labelClass}><FaClock className="inline mr-1.5 mb-0.5" />Start Time <InfoTooltip text="Courts are open 10:00 AM – 10:00 PM. Book at least 1 day in advance." position="top" /></label>

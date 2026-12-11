@@ -1,34 +1,13 @@
 import { NextResponse } from "next/server";
 import { getToken } from "next-auth/jwt";
-import { canAssumeRole, normalizeRoles } from "@/lib/roles";
-
-const PROTECTED_ROUTE_RULES = [
-  { prefix: "/admin", requiredRole: "admin" },
-  { prefix: "/manager", requiredRole: "manager" },
-  { prefix: "/tournament/manager", requiredRole: "manager" },
-  { prefix: "/profile", requiredRole: "user" },
-  { prefix: "/bookings", requiredRole: "user" },
-  { prefix: "/my-courts", requiredRole: "user" },
-  { prefix: "/rewards", requiredRole: "user" },
-];
-
-const SUPER_ADMIN_EMAIL = "rkholofelo@gmail.com";
-const ROLE_HIERARCHY = { guest: 0, user: 1, manager: 2, admin: 3 };
-
-function matchesProtectedPrefix(pathname, prefix) {
-  return pathname === prefix || pathname.startsWith(`${prefix}/`);
-}
-
-function isSuperAdmin(email) {
-  return String(email || "").trim().toLowerCase() === SUPER_ADMIN_EMAIL;
-}
-
-function hasMinRole(activeRole, requiredRole) {
-  return (ROLE_HIERARCHY[activeRole] || 0) >= (ROLE_HIERARCHY[requiredRole] || 0);
-}
+import {
+  evaluateProtectedRouteAccess,
+  matchesProtectedPrefix,
+  PROTECTED_ROUTE_RULES,
+} from "@/lib/middlewareAuth";
 
 export async function middleware(request) {
-  const { pathname } = request.nextUrl;
+  const { pathname, search } = request.nextUrl;
 
   // ── Security: Block x-middleware-subrequest header from external requests ──
   // Prevents CVE-2025-29927-style middleware bypass attacks
@@ -49,32 +28,17 @@ export async function middleware(request) {
     secret: process.env.NEXTAUTH_SECRET,
   });
 
-  if (!token) {
-    const loginUrl = new URL("/login", request.url);
-    loginUrl.searchParams.set("callbackUrl", `${pathname}${request.nextUrl.search}`);
-    return NextResponse.redirect(loginUrl);
-  }
+  const decision = evaluateProtectedRouteAccess({
+    pathname,
+    search,
+    token,
+  });
 
-  const roles = normalizeRoles(token.email, token.roles || [token.role || "user"]);
-  const activeRole = token.activeRole || token.role || "user";
-
-  if (isSuperAdmin(token.email)) {
+  if (decision.action === "next") {
     return NextResponse.next();
   }
 
-  if (rule.requiredRole === "user") {
-    return NextResponse.next();
-  }
-
-  if (hasMinRole(activeRole, rule.requiredRole)) {
-    return NextResponse.next();
-  }
-
-  if (canAssumeRole(token.email, roles, rule.requiredRole)) {
-    return NextResponse.next();
-  }
-
-  return NextResponse.redirect(new URL("/", request.url));
+  return NextResponse.redirect(new URL(decision.destination, request.url));
 }
 
 export const config = {

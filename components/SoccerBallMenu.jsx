@@ -45,6 +45,7 @@ export default function SoccerBallMenu() {
     pathname === '/register' ||
     pathname === '/role-select' ||
     role === 'manager' ||
+    role === 'security_guard' ||
     role === 'admin';
 
   // Auto-close after 4 seconds of no interaction
@@ -67,8 +68,11 @@ export default function SoccerBallMenu() {
   }, []);
 
   useEffect(() => {
-    setIsOpen(false);
-    setHoveredIndex(null);
+    const timer = setTimeout(() => {
+      setIsOpen(false);
+      setHoveredIndex(null);
+    }, 0);
+    return () => clearTimeout(timer);
   }, [pathname]);
 
   const navigate = (href) => {

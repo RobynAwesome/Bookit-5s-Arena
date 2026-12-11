@@ -120,6 +120,7 @@ const ADMIN_NAV_PRIMARY = [
 ];
 
 const ADMIN_NAV_MORE = [
+  { href: "/my-courts",          emoji: "🏟️", label: "My Courts" },
   { href: "/admin/analytics",    emoji: "📈", label: "Analytics" },
   { href: "/admin/rights",       emoji: "🔑", label: "Rights" },
   { href: "/admin/integrations", emoji: "🔌", label: "Integrations" },
@@ -134,6 +135,7 @@ const ADMIN_NAV_MORE = [
 const ADMIN_MOBILE_MANAGEMENT = [
   { href: "/admin/dashboard",    emoji: "🛡️", label: "Dashboard" },
   { href: "/admin/bookings",     emoji: "📅", label: "Bookings" },
+  { href: "/my-courts",          emoji: "🏟️", label: "My Courts" },
   { href: "/admin/competitions", emoji: "🏆", label: "Comps" },
   { href: "/admin/analytics",    emoji: "📈", label: "Analytics" },
   { href: "/admin/rights",       emoji: "🔑", label: "Rights" },

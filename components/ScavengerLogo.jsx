@@ -37,9 +37,9 @@ export default function ScavengerLogo({
   return (
     <div className="flex flex-col items-center justify-center w-full my-8 select-none">
       <motion.img
-        src="/images/logo.png"
+        src="/images/brand/mark.png"
         alt="Bookit 5s Arena Logo"
-        className="drop-shadow-[0_0_60px_rgba(34,197,94,0.25)] rounded-full cursor-pointer"
+        className="drop-shadow-[0_0_60px_rgba(34,197,94,0.25)] rounded-full object-contain cursor-pointer"
         style={{ width: size, height: size, background: "none" }}
         animate={spinning ? { rotate: 360 } : { rotate: 0 }}
         transition={{ duration: 1.2, ease: "easeInOut" }}

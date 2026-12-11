@@ -49,7 +49,7 @@ export default function AboutPage() {
           <div className="mb-8 flex flex-col items-center justify-center">
             <div className="relative mb-4 h-36 w-36 animate-bounce-slow">
               <img
-                src="/images/logo.png"
+                src="/images/brand/mark.png"
                 alt="Bookit 5s Arena Logo"
                 className="h-full w-full rounded-full object-contain"
                 style={{ animation: "spin 8s linear infinite" }}

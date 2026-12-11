@@ -285,7 +285,7 @@ const HeaderInner = () => {
               whileTap={{ scale: 0.95 }}
             >
               <Image
-                src="/images/logo.svg"
+                src="/images/brand/mark.png"
                 alt="5s Arena"
                 fill
                 sizes="56px"

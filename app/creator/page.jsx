@@ -156,7 +156,7 @@ function WelcomeAnimation({ onComplete }) {
           transition={{ duration: 10, repeat: Infinity, ease: "linear" }}
         >
           <img
-            src="/images/logo.png"
+            src="/images/brand/mark.png"
             alt="Bookit 5s Arena Logo"
             className="w-36 h-36 md:w-48 md:h-48 object-contain drop-shadow-[0_0_40px_rgba(34,197,94,0.25)] rounded-full"
             style={{ animation: "spin 8s linear infinite" }}

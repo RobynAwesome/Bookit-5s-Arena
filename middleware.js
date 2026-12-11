@@ -1,30 +1,13 @@
 import { NextResponse } from "next/server";
 import { getToken } from "next-auth/jwt";
 import {
-  canAssumeRole,
-  hasMinRole,
-  isCourtBookingRestricted,
-  isSuperAdmin,
-  normalizeRoles,
-} from "@/lib/roles";
-
-const PROTECTED_ROUTE_RULES = [
-  { prefix: "/admin/bookings", allowedRoles: ["admin", "security_guard"] },
-  { prefix: "/admin", requiredRole: "admin" },
-  { prefix: "/manager", requiredRole: "manager" },
-  { prefix: "/tournament/manager", requiredRole: "manager" },
-  { prefix: "/profile", requiredRole: "user" },
-  { prefix: "/bookings", requiredRole: "user" },
-  { prefix: "/my-courts", requiredRole: "user" },
-  { prefix: "/rewards", requiredRole: "user" },
-];
-
-function matchesProtectedPrefix(pathname, prefix) {
-  return pathname === prefix || pathname.startsWith(`${prefix}/`);
-}
+  evaluateProtectedRouteAccess,
+  matchesProtectedPrefix,
+  PROTECTED_ROUTE_RULES,
+} from "@/lib/middlewareAuth";
 
 export async function middleware(request) {
-  const { pathname } = request.nextUrl;
+  const { pathname, search } = request.nextUrl;
 
   // ── Security: Block x-middleware-subrequest header from external requests ──
   // Prevents CVE-2025-29927-style middleware bypass attacks
@@ -45,46 +28,17 @@ export async function middleware(request) {
     secret: process.env.NEXTAUTH_SECRET,
   });
 
-  if (!token) {
-    const loginUrl = new URL("/login", request.url);
-    loginUrl.searchParams.set("callbackUrl", `${pathname}${request.nextUrl.search}`);
-    return NextResponse.redirect(loginUrl);
-  }
+  const decision = evaluateProtectedRouteAccess({
+    pathname,
+    search,
+    token,
+  });
 
-  const roles = normalizeRoles(token.email, token.roles || [token.role || "user"]);
-  const activeRole = token.activeRole || token.role || "user";
-
-  if (rule.prefix === "/bookings" && isCourtBookingRestricted({ email: token.email, activeRole })) {
-    return NextResponse.redirect(new URL("/book", request.url));
-  }
-
-  if (isSuperAdmin(token.email)) {
+  if (decision.action === "next") {
     return NextResponse.next();
   }
 
-  if (rule.allowedRoles) {
-    if (
-      rule.allowedRoles.includes(activeRole) ||
-      rule.allowedRoles.some((role) => canAssumeRole(token.email, roles, role))
-    ) {
-      return NextResponse.next();
-    }
-    return NextResponse.redirect(new URL("/", request.url));
-  }
-
-  if (rule.requiredRole === "user") {
-    return NextResponse.next();
-  }
-
-  if (hasMinRole(activeRole, rule.requiredRole)) {
-    return NextResponse.next();
-  }
-
-  if (canAssumeRole(token.email, roles, rule.requiredRole)) {
-    return NextResponse.next();
-  }
-
-  return NextResponse.redirect(new URL("/", request.url));
+  return NextResponse.redirect(new URL(decision.destination, request.url));
 }
 
 export const config = {

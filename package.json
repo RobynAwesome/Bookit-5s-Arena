@@ -27,7 +27,7 @@
     "test:bdd:fixtures:smoke:run": "cross-env BDD_TAGS=\"@critical and not @target and not @release-gate and not @provider-failure\" node --import tsx ./node_modules/@cucumber/cucumber/bin/cucumber.js --config tests/bdd/cucumber.mjs",
     "test:bdd:fixtures:smoke": "start-server-and-test dev:bdd http://localhost:3002 test:bdd:fixtures:smoke:run",
     "test": "jest",
-    "test:native": "node --import tsx --test tests/unit/booking-dates.test.mjs tests/unit/court-input.test.mjs tests/unit/court-image-and-roles.test.mjs tests/unit/mongodb-options.test.mjs tests/unit/native-booking-security.test.mjs tests/unit/native-court-communications.test.mjs tests/unit/atlas-consolidation-migration.test.mjs",
+    "test:native": "node --import tsx --test tests/unit/booking-dates.test.mjs tests/unit/court-input.test.mjs tests/unit/court-image-and-roles.test.mjs tests/unit/mongodb-options.test.mjs tests/unit/native-booking-security.test.mjs tests/unit/native-court-communications.test.mjs tests/unit/atlas-consolidation-migration.test.mjs tests/unit/auth-session-continuity.test.mjs",
     "test:booking:sandbox": "node --import tsx scripts/validate-booking-communications-sandbox.mjs"
   },
   "dependencies": {

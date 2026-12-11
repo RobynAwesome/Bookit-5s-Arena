@@ -5,12 +5,18 @@ import { getProviders, signIn, useSession } from "next-auth/react";
 import { useRouter, useSearchParams } from "next/navigation";
 import ReCAPTCHA from "react-google-recaptcha";
 import { FaGoogle, FaLock, FaSignInAlt, FaUserPlus } from "react-icons/fa";
+import {
+  navigateAfterCredentialsAuth,
+  navigateAuthenticatedLogin,
+  startGoogleLogin,
+} from "@/lib/loginRedirect";
 
 function AuthPageInner() {
   const { status } = useSession();
   const router = useRouter();
   const searchParams = useSearchParams();
   const recaptchaRef = useRef(null);
+  const authNavigationStartedRef = useRef(false);
   const recaptchaSiteKey =
     typeof process.env.NEXT_PUBLIC_RECAPTCHA_SITE_KEY === "string"
       ? process.env.NEXT_PUBLIC_RECAPTCHA_SITE_KEY.trim()
@@ -30,9 +36,14 @@ function AuthPageInner() {
   const [googleEnabled, setGoogleEnabled] = useState(false);
 
   useEffect(() => {
-    if (status === "authenticated") {
-      const callbackUrl = searchParams.get("callbackUrl");
-      router.replace(callbackUrl || "/role-select");
+    if (status === "authenticated" && !authNavigationStartedRef.current) {
+      authNavigationStartedRef.current = true;
+      const appOrigin = typeof window !== "undefined" ? window.location.origin : "";
+      navigateAuthenticatedLogin({
+        callbackCandidate: searchParams.get("callbackUrl"),
+        appOrigin,
+        router,
+      });
     }
   }, [router, searchParams, status]);
 
@@ -63,20 +74,27 @@ function AuthPageInner() {
     setLoading(true);
 
     try {
+      authNavigationStartedRef.current = true;
       const result = await signIn("credentials", {
         email,
         password,
         redirect: false,
       });
 
-      if (result?.error) {
-        setError(result.error);
+      if (!result?.ok || result?.error) {
+        authNavigationStartedRef.current = false;
+        setError(result?.error || "Unable to sign in right now. Please try again.");
         return;
       }
 
-      router.push(searchParams.get("callbackUrl") || "/role-select");
-      router.refresh();
+      const appOrigin = typeof window !== "undefined" ? window.location.origin : "";
+      navigateAfterCredentialsAuth({
+        callbackCandidate: searchParams.get("callbackUrl"),
+        appOrigin,
+        router,
+      });
     } catch {
+      authNavigationStartedRef.current = false;
       setError("Unable to sign in right now. Please try again.");
     } finally {
       setLoading(false);
@@ -115,20 +133,27 @@ function AuthPageInner() {
         return;
       }
 
+      authNavigationStartedRef.current = true;
       const result = await signIn("credentials", {
         email,
         password,
         redirect: false,
       });
 
-      if (result?.error) {
-        setError(result.error);
+      if (!result?.ok || result?.error) {
+        authNavigationStartedRef.current = false;
+        setError(result?.error || "Unable to sign in right now. Please try again.");
         return;
       }
 
-      router.push(searchParams.get("callbackUrl") || "/role-select");
-      router.refresh();
+      const appOrigin = typeof window !== "undefined" ? window.location.origin : "";
+      navigateAfterCredentialsAuth({
+        callbackCandidate: searchParams.get("callbackUrl"),
+        appOrigin,
+        router,
+      });
     } catch {
+      authNavigationStartedRef.current = false;
       setError("Unable to create the account right now. Please try again.");
       resetVerification();
     } finally {
@@ -137,10 +162,19 @@ function AuthPageInner() {
   };
 
   const handleGoogle = async () => {
+    setError("");
     setGoogleLoading(true);
-    await signIn("google", {
-      callbackUrl: searchParams.get("callbackUrl") || "/role-select",
-    });
+    const appOrigin = typeof window !== "undefined" ? window.location.origin : "";
+    try {
+      await startGoogleLogin({
+        callbackCandidate: searchParams.get("callbackUrl"),
+        appOrigin,
+        signIn,
+      });
+    } catch {
+      setError("Unable to continue with Google right now. Please try again.");
+      setGoogleLoading(false);
+    }
   };
 
   if (status === "loading" || status === "authenticated") {

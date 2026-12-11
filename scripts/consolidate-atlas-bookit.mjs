@@ -4,9 +4,14 @@
 // Defaults strictly to read-only `--dry-run`. Executing writes requires BOTH
 // `--execute` AND `--confirm-target=<targetFingerprint>` AND
 // `BOOKIT_ALLOW_ATLAS_CONSOLIDATION=true`.
-// Blocks BEFORE ANY WRITE whenever unresolved collisions, dangling references,
-// slot-claim ownership mismatches, active overlaps, or index option mismatches exist.
-// Outputs strictly redacted metadata (counts, index specs, 12-char SHA-256 fingerprints).
+// - Replaces global collision approval with explicit per-record resolutions tied to
+//   exact reviewed (emailFingerprint, testUserIdFingerprint, bookitUserIdFingerprint).
+// - Blocks automatic role unions or privilege changes (ROLE_MISMATCH_ON_EMAIL_COLLISION).
+// - Blocks BEFORE ANY WRITE whenever unresolved collisions, dangling references,
+//   slot-claim ownership mismatches, active overlaps, or index option mismatches exist.
+// - Immediately before dropping `court_1_date_1_start_time_1`, freshly rereads BOTH
+//   active `bookit.bookings` AND `bookit.bookingslotclaims` plus live index options together.
+// - Outputs strictly redacted metadata (counts, index specs, 12-char SHA-256 fingerprints).
 import { createHash } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -49,6 +54,29 @@ export function sanitizeErrorMessage(error) {
     .replace(/dup key:\s*\{[^}]*\}/gi, 'dup key: {<redacted>}')
     .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '<redacted-email>');
   return `${code}${redacted}`.trim();
+}
+
+export function parseEmailCollisionResolutionArg(arg) {
+  // Format: <emailFp>:<testIdFp>:<bookitIdFp>[:backfill-missing-password]
+  const parts = String(arg || '').split(':').map((p) => p.trim());
+  if (
+    parts.length < 3 ||
+    parts.length > 4 ||
+    !parts[0] ||
+    !parts[1] ||
+    !parts[2] ||
+    (parts.length === 4 && parts[3] !== 'backfill-missing-password')
+  ) {
+    throw new Error(
+      'Invalid --reconcile-email format. Expected <emailFingerprint>:<testUserIdFingerprint>:<bookitUserIdFingerprint>[:backfill-missing-password].',
+    );
+  }
+  return {
+    emailFingerprint: parts[0],
+    testUserIdFingerprint: parts[1],
+    bookitUserIdFingerprint: parts[2],
+    allowBackfillMissingPassword: parts[3] === 'backfill-missing-password',
+  };
 }
 
 function stableJson(value) {
@@ -285,8 +313,9 @@ export async function runAtlasConsolidation({
   execute = false,
   confirmTarget = '',
   allowEnv = process.env.BOOKIT_ALLOW_ATLAS_CONSOLIDATION === 'true',
-  reconcileEmailCollisions = false,
+  emailCollisionResolutions = [],
   retireLegacyBookingIndex = false,
+  onAfterStep = null,
   outPath = null,
 } = {}) {
   if (!uri) {
@@ -304,6 +333,14 @@ export async function runAtlasConsolidation({
       throw new Error(
         `Refusing --execute: --confirm-target (${confirmTarget || 'missing'}) does not match targetFingerprint (${targetFingerprint}).`,
       );
+    }
+  }
+
+  const resolutionIndex = new Map();
+  for (const res of Array.isArray(emailCollisionResolutions) ? emailCollisionResolutions : []) {
+    if (res?.emailFingerprint && res?.testUserIdFingerprint && res?.bookitUserIdFingerprint) {
+      const k = `${res.emailFingerprint}:${res.testUserIdFingerprint}:${res.bookitUserIdFingerprint}`;
+      resolutionIndex.set(k, res);
     }
   }
 
@@ -399,7 +436,7 @@ export async function runAtlasConsolidation({
         .toArray(),
     ]);
 
-    // ── 1. User identity, collision & reconciliation audit ───────────────────
+    // ── 1. User identity, collision & explicit per-record reconciliation ─────
     const bookitByEmail = new Map();
     const bookitById = new Map();
     const bookitByReferral = new Map();
@@ -416,10 +453,11 @@ export async function runAtlasConsolidation({
     const intraTestEmailDuplicates = [];
     const intraTestReferralCodeDuplicates = [];
     const emailCollisions = [];
+    const collisionDecisions = [];
     const idCollisions = [];
     const referralCodeCollisions = [];
     const usersToCopy = [];
-    const safeEmailReconciliations = [];
+    const explicitEmailReconciliations = [];
     const skippedTestUserIds = new Set();
 
     for (const u of testUsers) {
@@ -469,27 +507,51 @@ export async function runAtlasConsolidation({
 
       if (bookitEmailMatch || bookitIdMatch) {
         const targetUser = bookitEmailMatch || bookitIdMatch;
+        const testUserIdFp = fingerprint(idStr);
+        const bookitUserIdFp = fingerprint(targetUser._id);
+        const emailFp = normEmail ? fingerprint(normEmail) : null;
         const passwordState = classifyPasswordState(u, targetUser);
+        const testStoredRoles = normalizeRoles('', u.roles || [u.role || 'user']);
+        const bookitStoredRoles = normalizeRoles(
+          '',
+          targetUser.roles || [targetUser.role || 'user'],
+        );
+        const storedRolesMatch =
+          bookitStoredRoles.length === testStoredRoles.length &&
+          bookitStoredRoles.every((r) => testStoredRoles.includes(r));
         const testRoles = normalizeRoles(normEmail, u.roles || [u.role || 'user']);
         const bookitRoles = normalizeRoles(
           normalizeEmail(targetUser.email),
           targetUser.roles || [targetUser.role || 'user'],
         );
-        const mergedRoles = normalizeRoles(normalizeEmail(targetUser.email), [
-          ...bookitRoles,
-          ...testRoles,
-        ]);
         const rolesMatch =
           bookitRoles.length === testRoles.length &&
           bookitRoles.every((r) => testRoles.includes(r));
+
+        // Idempotent retry / re-run: an already-copied record with identical _id,
+        // email, stored & effective roles, and password hash is synchronized, not a collision.
+        if (
+          String(targetUser._id) === idStr &&
+          rolesMatch &&
+          storedRolesMatch &&
+          (passwordState === 'same_hash' || passwordState === 'both_missing')
+        ) {
+          continue;
+        }
+
+        const resKey = `${emailFp}:${testUserIdFp}:${bookitUserIdFp}`;
+        const matchedResolution = resolutionIndex.get(resKey) || null;
+
         const record = {
-          testUserIdFingerprint: fingerprint(idStr),
-          bookitUserIdFingerprint: fingerprint(targetUser._id),
-          emailFingerprint: normEmail ? fingerprint(normEmail) : null,
+          testUserIdFingerprint: testUserIdFp,
+          bookitUserIdFingerprint: bookitUserIdFp,
+          emailFingerprint: emailFp,
           sameObjectId: String(targetUser._id) === idStr,
           passwordState,
           rolesMatch,
+          storedRolesMatch,
           updatedAtComparison: classifyUpdatedAt(u, targetUser),
+          explicitResolutionMatched: Boolean(matchedResolution),
           requiresReconciliation: true,
         };
         emailCollisions.push(record);
@@ -497,16 +559,82 @@ export async function runAtlasConsolidation({
           skippedTestUserIds.add(idStr);
         }
 
-        if (reconcileEmailCollisions && passwordState !== 'divergent_password_hashes') {
+        const decision = {
+          emailFingerprint: emailFp,
+          survivingUserIdFingerprint: bookitUserIdFp,
+          supersededTestUserIdFingerprint: testUserIdFp,
+          explicitResolutionMatched: Boolean(matchedResolution),
+          credentialsDecision:
+            passwordState === 'same_hash' || passwordState === 'test_missing_password'
+              ? 'keep_bookit_credentials_unchanged'
+              : passwordState === 'both_missing'
+                ? 'oauth_only_no_password'
+                : passwordState === 'bookit_missing_password'
+                  ? matchedResolution?.allowBackfillMissingPassword
+                    ? 'explicitly_backfill_missing_bookit_password_from_test'
+                    : 'blocked_password_backfill_not_approved'
+                  : 'blocked_divergent_password_hashes',
+          googleContinuity: 'resolved_by_normalized_lowercase_email_to_surviving_bookit_id',
+          rolesDecision: rolesMatch
+            ? 'exact_match_keep_bookit_roles_no_union'
+            : 'blocked_role_mismatch_no_automatic_union',
+          storedRolesMatch,
+          preCutoverSessionBehavior:
+            String(targetUser._id) === idStr
+              ? 'refresh_roles_from_live_bookit_user'
+              : 'fail_closed_reauth_required_for_superseded_test_id',
+          dependentReferences: {
+            courtsOwnedBySurvivingId: 0,
+            courtsOwnedBySupersededId: 0,
+            courtStaffAssignmentsOnSupersededId: 0,
+            bookingsReferencingSurvivingId: 0,
+            bookingsReferencingSupersededId: 0,
+            testUsersReferringToSupersededId: 0,
+          },
+        };
+        collisionDecisions.push(decision);
+
+        if (!rolesMatch) {
+          blockers.push({
+            code: 'ROLE_MISMATCH_ON_EMAIL_COLLISION',
+            emailFingerprint: emailFp,
+            testUserIdFingerprint: testUserIdFp,
+            bookitUserIdFingerprint: bookitUserIdFp,
+          });
+        } else if (passwordState === 'divergent_password_hashes') {
+          blockers.push({
+            code: 'DIVERGENT_PASSWORD_HASHES_ON_EMAIL_COLLISION',
+            emailFingerprint: emailFp,
+            testUserIdFingerprint: testUserIdFp,
+            bookitUserIdFingerprint: bookitUserIdFp,
+          });
+        } else if (!matchedResolution) {
+          blockers.push({
+            code: 'UNRECONCILED_EMAIL_COLLISION',
+            emailFingerprint: emailFp,
+            testUserIdFingerprint: testUserIdFp,
+            bookitUserIdFingerprint: bookitUserIdFp,
+          });
+        } else if (
+          passwordState === 'bookit_missing_password' &&
+          !matchedResolution.allowBackfillMissingPassword
+        ) {
+          blockers.push({
+            code: 'PASSWORD_BACKFILL_NOT_APPROVED',
+            emailFingerprint: emailFp,
+            testUserIdFingerprint: testUserIdFp,
+            bookitUserIdFingerprint: bookitUserIdFp,
+          });
+        } else {
+          // Strict zero-privilege-change patch: NEVER union or alter roles.
           const patch = {};
-          if (passwordState === 'bookit_missing_password' && typeof u.password === 'string' && u.password) {
-            patch.password = u.password;
-          }
           if (
-            mergedRoles.length !== bookitRoles.length ||
-            mergedRoles.some((r) => !bookitRoles.includes(r))
+            passwordState === 'bookit_missing_password' &&
+            matchedResolution.allowBackfillMissingPassword &&
+            typeof u.password === 'string' &&
+            u.password
           ) {
-            patch.roles = mergedRoles;
+            patch.password = u.password;
           }
           if (!targetUser.username && typeof u.username === 'string' && u.username.trim()) {
             patch.username = u.username.trim();
@@ -514,7 +642,7 @@ export async function runAtlasConsolidation({
           if (!targetUser.profileImage && typeof u.profileImage === 'string' && u.profileImage) {
             patch.profileImage = u.profileImage;
           }
-          safeEmailReconciliations.push({
+          explicitEmailReconciliations.push({
             bookitUserId: targetUser._id,
             patch,
             record,
@@ -552,21 +680,6 @@ export async function runAtlasConsolidation({
     }
     if (referralCodeCollisions.length) {
       blockers.push({ code: 'USER_REFERRAL_CODE_COLLISION', count: referralCodeCollisions.length });
-    }
-    if (emailCollisions.length) {
-      if (!reconcileEmailCollisions) {
-        blockers.push({ code: 'UNRECONCILED_EMAIL_COLLISION', count: emailCollisions.length });
-      } else {
-        const divergent = emailCollisions.filter(
-          (c) => c.passwordState === 'divergent_password_hashes',
-        );
-        if (divergent.length) {
-          blockers.push({
-            code: 'DIVERGENT_PASSWORD_HASHES_ON_EMAIL_COLLISION',
-            count: divergent.length,
-          });
-        }
-      }
     }
 
     // ── 2. Reference integrity across courts, staffAssignments, bookings & referrals ─
@@ -639,6 +752,44 @@ export async function runAtlasConsolidation({
 
     if (unresolvedReferences.length) {
       blockers.push({ code: 'UNRESOLVED_USER_REFERENCE', count: unresolvedReferences.length });
+    }
+
+    for (const decision of collisionDecisions) {
+      const survivingFp = decision.survivingUserIdFingerprint;
+      const supersededFp = decision.supersededTestUserIdFingerprint;
+      for (const court of bookitCourts) {
+        const ownerFp = court.owner ? fingerprint(court.owner) : null;
+        if (ownerFp === survivingFp) decision.dependentReferences.courtsOwnedBySurvivingId += 1;
+        if (ownerFp === supersededFp && supersededFp !== survivingFp) {
+          decision.dependentReferences.courtsOwnedBySupersededId += 1;
+        }
+        if (Array.isArray(court.staffAssignments)) {
+          for (const assignment of court.staffAssignments) {
+            if (assignment?.user && fingerprint(assignment.user) === supersededFp && supersededFp !== survivingFp) {
+              decision.dependentReferences.courtStaffAssignmentsOnSupersededId += 1;
+            }
+          }
+        }
+      }
+      for (const booking of bookitAllBookings) {
+        const bookingUserFp = booking.user ? fingerprint(booking.user) : null;
+        if (bookingUserFp === survivingFp) decision.dependentReferences.bookingsReferencingSurvivingId += 1;
+        if (bookingUserFp === supersededFp && supersededFp !== survivingFp) {
+          decision.dependentReferences.bookingsReferencingSupersededId += 1;
+        }
+      }
+      for (const u of usersToCopy) {
+        if (u.referredBy && fingerprint(u.referredBy) === supersededFp && supersededFp !== survivingFp) {
+          decision.dependentReferences.testUsersReferringToSupersededId += 1;
+        }
+        if (Array.isArray(u.referralChain)) {
+          for (const entry of u.referralChain) {
+            if (entry?.user && fingerprint(entry.user) === supersededFp && supersededFp !== survivingFp) {
+              decision.dependentReferences.testUsersReferringToSupersededId += 1;
+            }
+          }
+        }
+      }
     }
 
     // ── 3. GoogleApiConfig deduplication strictly on `apiKey` (redacted) ─────
@@ -745,6 +896,7 @@ export async function runAtlasConsolidation({
       slotOwnershipIndexEnsured: false,
       legacyBookingIndexDropped: false,
       postBackfillOwnershipVerified: false,
+      freshPreDropReadPerformed: false,
     };
 
     if (execute) {
@@ -764,8 +916,11 @@ export async function runAtlasConsolidation({
         );
         if (res.upsertedCount > 0) actionsExecuted.slotClaimsBackfilled += 1;
       }
+      if (typeof onAfterStep === 'function') {
+        await onAfterStep('after_slot_claims_backfilled', { bookitDb, testDb });
+      }
 
-      for (const rec of safeEmailReconciliations) {
+      for (const rec of explicitEmailReconciliations) {
         if (Object.keys(rec.patch).length > 0) {
           const res = await bookitDb
             .collection('users')
@@ -782,6 +937,9 @@ export async function runAtlasConsolidation({
           .collection('users')
           .updateOne(filter, { $setOnInsert: { _id, ...rest } }, { upsert: true });
         if (res.upsertedCount > 0) actionsExecuted.usersInserted += 1;
+      }
+      if (typeof onAfterStep === 'function') {
+        await onAfterStep('after_users_inserted', { bookitDb, testDb });
       }
 
       if (configsToCopy.length > 0) {
@@ -811,32 +969,46 @@ export async function runAtlasConsolidation({
         if (res.upsertedCount > 0) actionsExecuted.newsletterSubscribersInserted += 1;
       }
 
-      // Gated retirement of legacy `court_1_date_1_start_time_1` ONLY after live
-      // post-backfill verification of both slot ownership AND replacement index options.
+      // Gated retirement of legacy `court_1_date_1_start_time_1` ONLY after FRESHLY
+      // rereading BOTH active `bookit.bookings` AND `bookit.bookingslotclaims` plus
+      // live replacement index options together immediately before drop.
       if (retireLegacyBookingIndex && legacyBookingIndexPresentBefore) {
-        const [postClaims, postClaimStats, postBookingStats] = await Promise.all([
-          bookitDb
-            .collection('bookingslotclaims')
-            .find({}, { projection: { _id: 1, booking: 1, court: 1, date: 1, hour: 1 } })
-            .toArray(),
-          collectionStats(bookitDb, 'bookingslotclaims'),
-          collectionStats(bookitDb, 'bookings'),
-        ]);
-        const postAudit = auditSlotOwnership(activeBookings, postClaims);
-        const postSlotIdx = evaluateSlotOwnershipIndex(postClaimStats.indexes);
-        const postPaystackIdx = evaluatePaystackIndex(postBookingStats.indexes);
+        if (typeof onAfterStep === 'function') {
+          await onAfterStep('before_legacy_index_drop', { bookitDb, testDb });
+        }
+        const [freshActiveBookings, freshClaims, freshClaimStats, freshBookingStats] =
+          await Promise.all([
+            bookitDb
+              .collection('bookings')
+              .find(
+                { status: { $ne: 'cancelled' } },
+                { projection: { _id: 1, court: 1, date: 1, start_time: 1, duration: 1, status: 1 } },
+              )
+              .toArray(),
+            bookitDb
+              .collection('bookingslotclaims')
+              .find({}, { projection: { _id: 1, booking: 1, court: 1, date: 1, hour: 1 } })
+              .toArray(),
+            collectionStats(bookitDb, 'bookingslotclaims'),
+            collectionStats(bookitDb, 'bookings'),
+          ]);
+        actionsExecuted.freshPreDropReadPerformed = true;
+
+        const freshAudit = auditSlotOwnership(freshActiveBookings, freshClaims);
+        const freshSlotIdx = evaluateSlotOwnershipIndex(freshClaimStats.indexes);
+        const freshPaystackIdx = evaluatePaystackIndex(freshBookingStats.indexes);
         const verified =
-          postSlotIdx.valid &&
-          postPaystackIdx.valid &&
-          postAudit.missingSlotClaims.length === 0 &&
-          postAudit.ownershipMismatches.length === 0 &&
-          postAudit.orphanOrCancelledClaims.length === 0 &&
-          postAudit.activeBookingOverlaps.length === 0 &&
-          postAudit.malformedActiveBookings.length === 0;
+          freshSlotIdx.valid &&
+          freshPaystackIdx.valid &&
+          freshAudit.missingSlotClaims.length === 0 &&
+          freshAudit.ownershipMismatches.length === 0 &&
+          freshAudit.orphanOrCancelledClaims.length === 0 &&
+          freshAudit.activeBookingOverlaps.length === 0 &&
+          freshAudit.malformedActiveBookings.length === 0;
         actionsExecuted.postBackfillOwnershipVerified = verified;
         if (!verified) {
           throw new Error(
-            'Refusing to drop legacy court_1_date_1_start_time_1: post-backfill slot ownership or index verification failed.',
+            'Refusing to drop legacy court_1_date_1_start_time_1: fresh pre-drop booking/claim ownership or index verification failed.',
           );
         }
         await bookitDb.collection('bookings').dropIndex('court_1_date_1_start_time_1');
@@ -859,7 +1031,7 @@ export async function runAtlasConsolidation({
       : 0;
 
     const report = {
-      schemaVersion: 2,
+      schemaVersion: 3,
       observedAt: new Date().toISOString(),
       mode: execute ? 'execute' : 'dry-run',
       readOnly: !execute,
@@ -873,6 +1045,7 @@ export async function runAtlasConsolidation({
       plan: {
         missingUsersToCopyCount: usersToCopy.length,
         emailCollisions,
+        collisionDecisions,
         idCollisions,
         referralCodeCollisions,
         intraTestEmailDuplicates,
@@ -921,8 +1094,10 @@ const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv
 if (isMain) {
   const args = process.argv.slice(2);
   const execute = args.includes('--execute');
-  const reconcileEmailCollisions = args.includes('--reconcile-email-collisions');
   const retireLegacyBookingIndex = args.includes('--retire-legacy-index');
+  const emailCollisionResolutions = args
+    .filter((a) => a.startsWith('--reconcile-email='))
+    .map((a) => parseEmailCollisionResolutionArg(a.slice('--reconcile-email='.length)));
   const confirmArg = args.find((a) => a.startsWith('--confirm-target='));
   const confirmTarget = confirmArg ? confirmArg.split('=', 2)[1] : '';
   const outIdx = args.indexOf('--out');
@@ -940,7 +1115,7 @@ if (isMain) {
     uri: process.env[uriVar],
     execute,
     confirmTarget,
-    reconcileEmailCollisions,
+    emailCollisionResolutions,
     retireLegacyBookingIndex,
     outPath,
   })

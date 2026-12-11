@@ -6,7 +6,7 @@ import { useEffect, useState, Suspense } from "react";
 import { motion } from "framer-motion";
 import { FaUserShield, FaUsers, FaFutbol, FaArrowRight } from "react-icons/fa";
 import Image from "next/image";
-import { defaultActiveRole } from "@/lib/roles";
+import { ROLE_REDIRECTS, navigateForAutoRole, navigateForManualRole } from "@/lib/roleSelectRedirect";
 
 const ROLE_CONFIG = {
   admin: {
@@ -16,7 +16,7 @@ const ROLE_CONFIG = {
     color: "#f97316",
     bg: "rgba(249,115,22,0.08)",
     border: "rgba(249,115,22,0.3)",
-    redirect: "/admin/dashboard",
+    redirect: ROLE_REDIRECTS.admin,
   },
   manager: {
     label: "Manager",
@@ -25,7 +25,7 @@ const ROLE_CONFIG = {
     color: "#3b82f6",
     bg: "rgba(59,130,246,0.08)",
     border: "rgba(59,130,246,0.3)",
-    redirect: "/manager/dashboard",
+    redirect: ROLE_REDIRECTS.manager,
   },
   user: {
     label: "Player",
@@ -34,7 +34,7 @@ const ROLE_CONFIG = {
     color: "#22c55e",
     bg: "rgba(34,197,94,0.08)",
     border: "rgba(34,197,94,0.3)",
-    redirect: "/",
+    redirect: ROLE_REDIRECTS.user,
   },
 };
 
@@ -44,34 +44,21 @@ function RoleSelectInner() {
   const searchParams = useSearchParams();
   const [switching, setSwitching] = useState(null);
   const nextPath = searchParams.get("next");
-  const safeNext =
-    typeof nextPath === "string" &&
-    nextPath.startsWith("/") &&
-    !nextPath.startsWith("//") &&
-    !nextPath.startsWith("/\\")
-      ? nextPath
-      : null;
 
   useEffect(() => {
     if (status === "unauthenticated") {
       router.replace("/login");
     }
     if (status === "authenticated") {
-      const roles = session?.user?.roles;
-      // Single-role users don't need to select — redirect straight home
-      if (!roles || roles.length <= 1) {
-        const fallbackRole = defaultActiveRole(session?.user?.email, roles || [session?.user?.role || "user"]);
-        const fallbackPath = safeNext || ROLE_CONFIG[fallbackRole]?.redirect || "/";
-        router.replace(fallbackPath);
-      }
+      const appOrigin = typeof window !== "undefined" ? window.location.origin : "";
+      navigateForAutoRole({ session, nextCandidate: nextPath, appOrigin, router });
     }
-  }, [safeNext, router, session, status]);
+  }, [nextPath, router, session, status]);
 
   const handleSelect = async (role) => {
     setSwitching(role);
-    await update({ activeRole: role });
-    const cfg = ROLE_CONFIG[role];
-    router.replace(safeNext || cfg?.redirect || "/");
+    const appOrigin = typeof window !== "undefined" ? window.location.origin : "";
+    await navigateForManualRole({ role, update, nextCandidate: nextPath, appOrigin, router });
   };
 
   if (status === "loading" || !session) {
